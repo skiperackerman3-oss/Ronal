@@ -1,0 +1,6 @@
+{
+  "name": "Centroamérica Manager",
+  "description": "Simulador de gestión futbolística de Centroamérica con menú de inicio, hub táctico y módulos de Plantilla, Calendario, Fichajes, Clasificación y Economía.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
