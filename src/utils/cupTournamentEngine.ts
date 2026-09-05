@@ -13,7 +13,7 @@ import {
   ScheduledMatch
 } from '../types';
 import { ALL_DATABASE_CLUBS, ALL_NATIONAL_CUPS, ALL_INTERNATIONAL_COMPETITIONS, LEAGUES } from '../data/clubs';
-import { getCompleteClubRoster } from './players';
+import { getCompleteClubRoster, getClubEffectiveRating } from './players';
 import { generateScore } from './scheduleGenerator';
 import { getItemForCurrentSave, setItemForCurrentSave, removeItemForCurrentSave } from './saveManager';
 import {
@@ -2137,8 +2137,8 @@ export function simulateCupMatch(
     return defaultRating;
   };
 
-  const homeRating = getXIOvr(homeRoster, homeClub ? homeClub.rating : 62);
-  const awayRating = getXIOvr(awayRoster, awayClub ? awayClub.rating : 60);
+  const homeRating = getClubEffectiveRating(homeClub || homeTeamName);
+  const awayRating = getClubEffectiveRating(awayClub || awayTeamName);
 
   const matchSeed = hashString(`${cupId}_${matchId}_${homeTeamName}_${awayTeamName}_${gameSeed}`);
   const rng = createPRNG(matchSeed);
@@ -2297,8 +2297,8 @@ export function simulateCupMatch(
             const sibRng = createPRNG(hashString(`${cupId}_${siblingFix.id}_${gameSeed}`));
             const sHClub = findClubByNameOrHint(siblingFix.homeTeamName);
             const sAClub = findClubByNameOrHint(siblingFix.awayTeamName);
-            const sHRating = sHClub ? sHClub.rating : 60;
-            const sARating = sAClub ? sAClub.rating : 60;
+            const sHRating = getClubEffectiveRating(sHClub || siblingFix.homeTeamName);
+            const sARating = getClubEffectiveRating(sAClub || siblingFix.awayTeamName);
             
             const { homeGoals: sHScore, awayGoals: sAScore } = generateScore(sHRating, sARating, sibRng);
 
@@ -2383,8 +2383,8 @@ export function simulateCupMatch(
               const sibRng = createPRNG(hashString(`${cupId}_${siblingB.id}_${gameSeed}`));
               const sHClub = findClubByNameOrHint(siblingB.homeTeamName);
               const sAClub = findClubByNameOrHint(siblingB.awayTeamName);
-              const sHRating = sHClub ? sHClub.rating : 60;
-              const sARating = sAClub ? sAClub.rating : 60;
+              const sHRating = getClubEffectiveRating(sHClub || siblingB.homeTeamName);
+              const sARating = getClubEffectiveRating(sAClub || siblingB.awayTeamName);
 
               const { homeGoals: sHScore, awayGoals: sAScore } = generateScore(sHRating, sARating, sibRng);
 

@@ -648,23 +648,167 @@ export function calculateDynamicClubRating(roster: Player[]): number {
 }
 
 /**
+ * Matriz oficial de compatibilidad de demarcación para sustituciones tácticas:
+ * 1. Misma posición exacta
+ * 2. Posición táctica adyacente o compatible
+ * 3. Demarcación de campo alternativa
+ * 4. Portero solo en caso extremo si no queda ningún jugador de campo disponible
+ */
+const POSITIONAL_COMPATIBILITY: Record<string, Array<'POR' | 'DEF' | 'MED' | 'DEL'>> = {
+  POR: ['POR', 'DEF', 'MED', 'DEL'],
+  DEF: ['DEF', 'MED', 'DEL', 'POR'],
+  MED: ['MED', 'DEL', 'DEF', 'POR'],
+  DEL: ['DEL', 'MED', 'DEF', 'POR']
+};
+
+/**
  * Calculates the average OVR of the starting XI (once inicial).
  * Sums the OVR of the 11 starting players and divides by 11.
+ * Strictly respects:
+ * - User/tactical lineup (isStarter)
+ * - Available players (excluding injured and suspended footballers)
+ * - Positional tactical replacements when vacancies occur
+ * - Precise floating-point average without premature integer truncation (e.g. 79.64)
  */
 export function calculateStartingXIOvr(roster: Player[]): number {
   if (!roster || roster.length === 0) return 60;
   
+  let statsMap: Record<string, { isSuspended?: boolean; isInjured?: boolean }> = {};
+  try {
+    const raw = getItemForCurrentSave('player_league_stats');
+    if (raw) statsMap = JSON.parse(raw);
+  } catch {}
+
+  // Filter out suspended and injured players to get real available roster
+  const availableRoster = roster.filter(p => !statsMap[p.id]?.isSuspended && !statsMap[p.id]?.isInjured);
+  const pool = availableRoster.length >= 11 ? availableRoster : roster;
+
   const explicitStarters = roster.filter(p => p.isStarter);
   let starters: Player[] = [];
+  const selectedIds = new Set<string>();
+
   if (explicitStarters.length === 11) {
-    starters = explicitStarters;
+    // Keep available original starters as the foundation
+    const availableExplicit = explicitStarters.filter(p => pool.some(avail => avail.id === p.id));
+    const missingStarters = explicitStarters.filter(p => !pool.some(avail => avail.id === p.id));
+
+    availableExplicit.forEach(p => {
+      starters.push(p);
+      selectedIds.add(p.id);
+    });
+
+    // Replace each missing starter with a compatible player from the available pool
+    for (const missing of missingStarters) {
+      const preferredPositions = POSITIONAL_COMPATIBILITY[missing.position] || ['MED', 'DEL', 'DEF', 'POR'];
+      let replacement: Player | undefined = undefined;
+
+      for (const pos of preferredPositions) {
+        const candidates = pool.filter(p => !selectedIds.has(p.id) && p.position === pos)
+                               .sort((a, b) => b.rating - a.rating);
+        if (candidates.length > 0) {
+          replacement = candidates[0];
+          break;
+        }
+      }
+
+      if (!replacement) {
+        const fallbackCandidates = pool.filter(p => !selectedIds.has(p.id))
+                                       .sort((a, b) => b.rating - a.rating);
+        if (fallbackCandidates.length > 0) {
+          replacement = fallbackCandidates[0];
+        }
+      }
+
+      if (replacement) {
+        starters.push(replacement);
+        selectedIds.add(replacement.id);
+      }
+    }
+  } else if (explicitStarters.length > 0 && explicitStarters.length < 11) {
+    // Partially configured starters: keep available explicit starters
+    const availableExplicit = explicitStarters.filter(p => pool.some(avail => avail.id === p.id));
+    availableExplicit.forEach(p => {
+      starters.push(p);
+      selectedIds.add(p.id);
+    });
+
+    // Fill remaining positions based on balanced 4-4-2 target
+    const target = { POR: 1, DEF: 4, MED: 4, DEL: 2 };
+    for (const pos of ['POR', 'DEF', 'MED', 'DEL'] as const) {
+      const currentCount = starters.filter(p => p.position === pos).length;
+      const needed = Math.max(0, target[pos] - currentCount);
+      if (needed > 0) {
+        const candidates = pool.filter(p => !selectedIds.has(p.id) && p.position === pos)
+                               .sort((a, b) => b.rating - a.rating);
+        const toAdd = candidates.slice(0, needed);
+        toAdd.forEach(p => {
+          starters.push(p);
+          selectedIds.add(p.id);
+        });
+      }
+    }
+
+    while (starters.length < 11 && pool.length > starters.length) {
+      const remaining = pool.filter(p => !selectedIds.has(p.id)).sort((a, b) => b.rating - a.rating);
+      if (remaining.length === 0) break;
+      starters.push(remaining[0]);
+      selectedIds.add(remaining[0].id);
+    }
   } else {
-    const sorted = [...roster].sort((a, b) => b.rating - a.rating);
-    starters = sorted.slice(0, 11);
+    // Unconfigured starters: pick tactical 4-4-2 from available pool
+    const target = { POR: 1, DEF: 4, MED: 4, DEL: 2 };
+    for (const pos of ['POR', 'DEF', 'MED', 'DEL'] as const) {
+      const needed = target[pos];
+      const candidates = pool.filter(p => !selectedIds.has(p.id) && p.position === pos)
+                             .sort((a, b) => b.rating - a.rating);
+      const chosen = candidates.slice(0, needed);
+      chosen.forEach(p => {
+        starters.push(p);
+        selectedIds.add(p.id);
+      });
+    }
+
+    while (starters.length < 11 && pool.length > starters.length) {
+      const remaining = pool.filter(p => !selectedIds.has(p.id)).sort((a, b) => b.rating - a.rating);
+      if (remaining.length === 0) break;
+      starters.push(remaining[0]);
+      selectedIds.add(remaining[0].id);
+    }
   }
-  
+
+  // Final safety check: ensure exactly 11 players if pool has >= 11
+  while (starters.length < 11 && pool.length > starters.length) {
+    const remaining = pool.filter(p => !selectedIds.has(p.id)).sort((a, b) => b.rating - a.rating);
+    if (remaining.length === 0) break;
+    starters.push(remaining[0]);
+    selectedIds.add(remaining[0].id);
+  }
+
   const sum = starters.reduce((acc, p) => acc + p.rating, 0);
-  return Math.round(sum / Math.max(1, starters.length));
+  // Conservar precisión decimal exacta con 2 decimales sin truncamiento entero prematuro
+  return Math.round((sum / Math.max(1, starters.length)) * 100) / 100;
+}
+
+/**
+ * Resolves the actual effective starting XI rating for a club.
+ * Reads the actual roster (including saved transfers and line-up modifications),
+ * returning the starting XI OVR (e.g. 69 for user's upgraded squad).
+ */
+export function getClubEffectiveRating(club: ClubProfile | string | undefined): number {
+  if (!club) return 60;
+  const clubObj = typeof club === 'string'
+    ? ALL_DATABASE_CLUBS.find(c => c.id === club || c.name.toLowerCase() === club.toLowerCase() || c.shortName.toLowerCase() === club.toLowerCase())
+    : club;
+  if (!clubObj) return 60;
+
+  try {
+    const roster = getCompleteClubRoster(clubObj);
+    if (roster && roster.length > 0) {
+      return calculateStartingXIOvr(roster);
+    }
+  } catch {}
+
+  return clubObj.rating || 60;
 }
 
 export interface TacticalAttributeItem {

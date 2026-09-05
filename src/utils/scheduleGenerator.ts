@@ -1,6 +1,7 @@
 import { ClubProfile, ScheduledMatch, TournamentRules } from '../types';
 import { ALL_TOURNAMENT_RULES, ALL_DATABASE_CLUBS, ALL_NATIONAL_CUPS } from '../data/clubs';
 import { getCupTournamentData, findClubByNameOrHint, findRecordedMatchResult } from './cupTournamentEngine';
+import { getClubEffectiveRating } from './players';
 
 // Hash string to 32-bit integer for deterministic seeded randomness
 function hashString(str: string): number {
@@ -22,113 +23,11 @@ function createPRNG(seed: number): () => number {
   };
 }
 
-// Realistic score generator strictly governed by the dynamic weighting law:
-// - SI HAY EXPULSIONES: 70% OVR | 10% Expulsiones | 10% Localía | 10% Sorpresa (David vs Goliat)
-// - SI NO HAY EXPULSIONES: 80% OVR | 10% Localía | 10% Sorpresa (David vs Goliat)
-export function generateScore(
-  homeRating: number, 
-  awayRating: number, 
-  rng: () => number,
-  homeRedCards?: number,
-  awayRedCards?: number
-) {
-  // If red cards are not explicitly provided, simulate match red cards (5% chance per side)
-  const actualHomeRed = homeRedCards !== undefined ? homeRedCards : (rng() < 0.05 ? 1 : 0);
-  const actualAwayRed = awayRedCards !== undefined ? awayRedCards : (rng() < 0.05 ? 1 : 0);
-  const hasExpulsion = actualHomeRed > 0 || actualAwayRed > 0;
+import { generateScore, calculateMatchProbabilitiesAndWinner, type MatchCalculationParams, type MatchDebugLog, type MatchOutcome } from './matchEngine';
 
-  // 1. Localía Factor (10% weight -> +2.8 rating points to host)
-  const homeAdv = 2.8;
-
-  // 2. Expulsiones Factor (10% weight if present -> -4.5 rating points + defensive leak)
-  const homeRedPenalty = actualHomeRed * 4.5;
-  const awayRedPenalty = actualAwayRed * 4.5;
-
-  // 3. Plantilla Quality Core Difference (80% OVR when no red cards, 70% OVR when red cards exist)
-  const effectiveHome = homeRating + homeAdv - homeRedPenalty;
-  const effectiveAway = awayRating - awayRedPenalty;
-  const ratingDiff = effectiveHome - effectiveAway;
-
-  // Goal multiplier: 0.135 when 80% OVR (no red cards), 0.10 when 70% OVR (with red cards)
-  const ovrMultiplier = hasExpulsion ? 0.10 : 0.135;
-  let expHome = 1.30 + ratingDiff * ovrMultiplier;
-  let expAway = 1.05 - ratingDiff * (ovrMultiplier * 0.82);
-
-  // Adjust for red cards vulnerability (+22% leak to opponent per red card)
-  if (actualHomeRed > 0) expAway += actualHomeRed * 0.45;
-  if (actualAwayRed > 0) expHome += actualAwayRed * 0.45;
-
-  // Clamp expected goals
-  expHome = Math.max(0.15, Math.min(5.2, expHome));
-  expAway = Math.max(0.10, Math.min(4.8, expAway));
-
-  // Match tempo / small variance
-  const chaos = 0.90 + rng() * 0.20;
-  expHome *= chaos;
-  expAway *= chaos;
-
-  // Helper to approximate Poisson goals from expected lambda
-  const simGoals = (lambda: number, p1: number, p2: number) => {
-    if (lambda < 0.6) {
-      if (p1 < 0.58) return 0;
-      if (p1 < 0.89) return 1;
-      return 2;
-    } else if (lambda < 1.2) {
-      if (p1 < 0.34) return 0;
-      if (p1 < 0.70) return 1;
-      if (p1 < 0.92) return 2;
-      return 3;
-    } else if (lambda < 1.8) {
-      if (p1 < 0.19) return 0;
-      if (p1 < 0.52) return 1;
-      if (p1 < 0.82) return 2;
-      if (p1 < 0.96) return 3;
-      return 4;
-    } else if (lambda < 2.5) {
-      if (p1 < 0.10) return 0;
-      if (p1 < 0.32) return 1;
-      if (p1 < 0.65) return 2;
-      if (p1 < 0.88) return 3;
-      if (p1 < 0.97) return 4;
-      return 5;
-    } else {
-      if (p1 < 0.05) return 0;
-      if (p1 < 0.20) return 1;
-      if (p1 < 0.48) return 2;
-      if (p1 < 0.78) return 3;
-      if (p1 < 0.92) return 4;
-      return 5 + Math.floor(p2 * 2);
-    }
-  };
-
-  const r1 = rng();
-  const r2 = rng();
-  const r3 = rng();
-  const r4 = rng();
-  const rDavidVsGoliath = rng();
-
-  let homeGoals = simGoals(expHome, r1, r3);
-  let awayGoals = simGoals(expAway, r2, r4);
-
-  // 4. FACTOR "DAVID CONTRA GOLIAT" (10% de probabilidad de campanada del modesto)
-  if (rDavidVsGoliath < 0.10) {
-    if (ratingDiff > 5) {
-      // Away is the underdog (David): Inspiring resistance or lethal counter-attack
-      if (rng() < 0.65) {
-        awayGoals += 1 + (rng() < 0.3 ? 1 : 0);
-        homeGoals = Math.max(0, homeGoals - 1); // Heroic defense / saves
-      }
-    } else if (ratingDiff < -5) {
-      // Home is the underdog (David): Host crowd + heroic push
-      if (rng() < 0.70) {
-        homeGoals += 1 + (rng() < 0.35 ? 1 : 0);
-        awayGoals = Math.max(0, awayGoals - 1); // Goliath gets frustrated
-      }
-    }
-  }
-
-  return { homeGoals, awayGoals };
-}
+// Re-export canonical match calculation engine from matchEngine.ts (Un Solo Motor de Partidos)
+export { generateScore, calculateMatchProbabilitiesAndWinner };
+export type { MatchCalculationParams, MatchDebugLog, MatchOutcome };
 
 // Generate realistic date strings for rounds (strictly respecting official weekdays & seasonal windows)
 export function getRoundDate(
@@ -397,9 +296,9 @@ export function generateLeagueSchedule(
         const isLive = roundNumber === currentRound && !recorded;
 
         // Deterministic unique seed per match, season and tournament type
-        const matchSeed = hashString(`${leagueId}_${seasonYear}_${tournamentType}_r${roundNumber}_${actualHome.id}_vs_${actualAway.id}_seed${gameSeed}`);
+        const matchSeed = hashString(`${matchId}_seed${gameSeed}`);
         const matchRng = createPRNG(matchSeed);
-        const { homeGoals, awayGoals } = generateScore(actualHome.rating, actualAway.rating, matchRng);
+        const { homeGoals, awayGoals } = generateScore(getClubEffectiveRating(actualHome), getClubEffectiveRating(actualAway), matchRng);
 
         const stadiumCap = parseInt(actualHome.stadiumCapacity.replace(/\D/g, '')) || 10000;
         const attendance = Math.round(stadiumCap * (0.45 + (actualHome.rating / 100) * 0.4));
@@ -491,7 +390,7 @@ export function generateLeagueSchedule(
             } else if (isFinished || isLive) {
               const fixSeed = hashString(`${natCup.id}_${fix.id}_${gameSeed}`);
               const fixRng = createPRNG(fixSeed);
-              const gen = generateScore(homeClub.rating, awayClub.rating, fixRng);
+              const gen = generateScore(getClubEffectiveRating(homeClub), getClubEffectiveRating(awayClub), fixRng);
               hScore = gen.homeGoals;
               aScore = gen.awayGoals;
             }
@@ -554,7 +453,7 @@ export function generateLeagueSchedule(
             } else if (isFinished || isLive) {
               const bSeed = hashString(`${natCup.id}_${matchId}_${gameSeed}`);
               const bRng = createPRNG(bSeed);
-              const gen = generateScore(homeClub?.rating || 65, awayClub?.rating || 65, bRng);
+              const gen = generateScore(getClubEffectiveRating(homeClub), getClubEffectiveRating(awayClub), bRng);
               hScore = gen.homeGoals;
               aScore = gen.awayGoals;
             }
@@ -590,7 +489,7 @@ export function generateLeagueSchedule(
 
           const cupSeed = hashString(`${leagueId}_natcup_${seasonYear}_${tournamentType}_r${roundNumber}_${homeTeam.id}_vs_${awayTeam.id}_seed${gameSeed}`);
           const cupRng = createPRNG(cupSeed);
-          const { homeGoals, awayGoals } = generateScore(homeTeam.rating, awayTeam.rating, cupRng);
+          const { homeGoals, awayGoals } = generateScore(getClubEffectiveRating(homeTeam), getClubEffectiveRating(awayTeam), cupRng);
 
           matches.push({
             id: cupMatchId,
@@ -742,7 +641,7 @@ export function generateLeagueSchedule(
             } else if (isFinished || isLive) {
               const fixSeed = hashString(`${interCup.id}_${fix.id}_${gameSeed}`);
               const fixRng = createPRNG(fixSeed);
-              const gen = generateScore(homeClub?.rating || 65, awayClub?.rating || 65, fixRng);
+              const gen = generateScore(getClubEffectiveRating(homeClub), getClubEffectiveRating(awayClub), fixRng);
               hScore = gen.homeGoals;
               aScore = gen.awayGoals;
             }
@@ -806,7 +705,7 @@ export function generateLeagueSchedule(
             } else if (isFinished || isLive) {
               const bSeed = hashString(`${interCup.id}_${matchId}_${gameSeed}`);
               const bRng = createPRNG(bSeed);
-              const gen = generateScore(homeClub?.rating || 65, awayClub?.rating || 65, bRng);
+              const gen = generateScore(getClubEffectiveRating(homeClub), getClubEffectiveRating(awayClub), bRng);
               hScore = gen.homeGoals;
               aScore = gen.awayGoals;
             }

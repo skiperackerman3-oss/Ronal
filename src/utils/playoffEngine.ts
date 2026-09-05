@@ -1,6 +1,7 @@
 import { ClubProfile, ScheduledMatch, TournamentRules } from '../types';
 import { ALL_TOURNAMENT_RULES } from '../data/clubs';
 import { generateScore } from './scheduleGenerator';
+import { getClubEffectiveRating } from './players';
 
 export interface LiguillaSeries {
   id: string;
@@ -54,7 +55,9 @@ function createPRNG(seed: number): () => number {
 }
 
 // Score generator for liguilla games using 70-10-10-10 rule
-function generateLiguillaScore(homeRating: number, awayRating: number, rng: () => number) {
+function generateLiguillaScore(homeTeam: ClubProfile, awayTeam: ClubProfile, rng: () => number) {
+  const homeRating = getClubEffectiveRating(homeTeam);
+  const awayRating = getClubEffectiveRating(awayTeam);
   return generateScore(homeRating, awayRating, rng);
 }
 
@@ -174,8 +177,8 @@ export function computePlayoffBracket(
       const seedIda = hashString(`${leagueId}_${seasonYear}_${tournamentType}_qf_ida_${idx}_${p.low.id}_vs_${p.high.id}_seed${gameSeed}`);
       const seedVuelta = hashString(`${leagueId}_${seasonYear}_${tournamentType}_qf_vuelta_${idx}_${p.high.id}_vs_${p.low.id}_seed${gameSeed}`);
 
-      const { homeGoals: hGIda, awayGoals: aGIda } = generateLiguillaScore(p.low.rating, p.high.rating, createPRNG(seedIda));
-      const { homeGoals: hGVuelta, awayGoals: aGVuelta } = generateLiguillaScore(p.high.rating, p.low.rating, createPRNG(seedVuelta));
+      const { homeGoals: hGIda, awayGoals: aGIda } = generateLiguillaScore(p.low, p.high, createPRNG(seedIda));
+      const { homeGoals: hGVuelta, awayGoals: aGVuelta } = generateLiguillaScore(p.high, p.low, createPRNG(seedVuelta));
 
       const idIda = `liguilla_${leagueId}_${seasonYear}_${tournamentType}_qf_ida_${idx}_${p.low.id}_vs_${p.high.id}`;
       const idVuelta = `liguilla_${leagueId}_${seasonYear}_${tournamentType}_qf_vuelta_${idx}_${p.high.id}_vs_${p.low.id}`;
@@ -283,8 +286,8 @@ export function computePlayoffBracket(
       const seedIda = hashString(`${leagueId}_${seasonYear}_${tournamentType}_sf_ida_${idx}_${p.low.id}_vs_${p.high.id}_seed${gameSeed}`);
       const seedVuelta = hashString(`${leagueId}_${seasonYear}_${tournamentType}_sf_vuelta_${idx}_${p.high.id}_vs_${p.low.id}_seed${gameSeed}`);
 
-      const { homeGoals: hGIda, awayGoals: aGIda } = generateLiguillaScore(p.low.rating, p.high.rating, createPRNG(seedIda));
-      const { homeGoals: hGVuelta, awayGoals: aGVuelta } = generateLiguillaScore(p.high.rating, p.low.rating, createPRNG(seedVuelta));
+      const { homeGoals: hGIda, awayGoals: aGIda } = generateLiguillaScore(p.low, p.high, createPRNG(seedIda));
+      const { homeGoals: hGVuelta, awayGoals: aGVuelta } = generateLiguillaScore(p.high, p.low, createPRNG(seedVuelta));
 
       const idIda = `liguilla_${leagueId}_${seasonYear}_${tournamentType}_sf_ida_${idx}_${p.low.id}_vs_${p.high.id}`;
       const idVuelta = `liguilla_${leagueId}_${seasonYear}_${tournamentType}_sf_vuelta_${idx}_${p.high.id}_vs_${p.low.id}`;
@@ -385,8 +388,8 @@ export function computePlayoffBracket(
   const seedFinalIda = hashString(`${leagueId}_${seasonYear}_${tournamentType}_final_ida_${finalLow.id}_vs_${finalHigh.id}_seed${gameSeed}`);
   const seedFinalVuelta = hashString(`${leagueId}_${seasonYear}_${tournamentType}_final_vuelta_${finalHigh.id}_vs_${finalLow.id}_seed${gameSeed}`);
 
-  const { homeGoals: hGFIda, awayGoals: aGFIda } = generateLiguillaScore(finalLow.rating, finalHigh.rating, createPRNG(seedFinalIda));
-  const { homeGoals: hGFVuelta, awayGoals: aGFVuelta } = generateLiguillaScore(finalHigh.rating, finalLow.rating, createPRNG(seedFinalVuelta));
+  const { homeGoals: hGFIda, awayGoals: aGFIda } = generateLiguillaScore(finalLow, finalHigh, createPRNG(seedFinalIda));
+  const { homeGoals: hGFVuelta, awayGoals: aGFVuelta } = generateLiguillaScore(finalHigh, finalLow, createPRNG(seedFinalVuelta));
 
   const idFinalIda = `liguilla_${leagueId}_${seasonYear}_${tournamentType}_final_ida_${finalLow.id}_vs_${finalHigh.id}`;
   const idFinalVuelta = `liguilla_${leagueId}_${seasonYear}_${tournamentType}_final_vuelta_${finalHigh.id}_vs_${finalLow.id}`;

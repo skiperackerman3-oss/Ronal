@@ -4,6 +4,7 @@ import { CENTRAL_CLUBS, GRID_MENU_ITEMS, ALL_TOURNAMENT_RULES, ALL_DATABASE_CLUB
 
 import { getTotalSeasonRounds } from '../utils/playoffEngine';
 import { generateLeagueSchedule, generateScore, clearScheduleCache } from '../utils/scheduleGenerator';
+import { getClubEffectiveRating } from '../utils/players';
 
 // Hash string to 32-bit integer for deterministic seeded randomness
 function localHashString(str: string): number {
@@ -683,7 +684,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
         // Since it's unplayed, generate a realistic score based on ratings and save it!
         const matchSeed = localHashString(`${actualMatch.id}_seed${gameSeed}`);
         const matchRng = localCreatePRNG(matchSeed);
-        const { homeGoals, awayGoals } = generateScore(actualMatch.homeTeam.rating, actualMatch.awayTeam.rating, matchRng);
+        const { homeGoals, awayGoals } = generateScore(getClubEffectiveRating(actualMatch.homeTeam), getClubEffectiveRating(actualMatch.awayTeam), matchRng);
         actualResult = { homeScore: homeGoals, awayScore: awayGoals };
         
         // Record it so it is saved in local storage and any side effects (like cup sync) are processed!
