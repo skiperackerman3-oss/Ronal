@@ -171,17 +171,16 @@
 
 ---
 
-## ⚽ REGLAMENTO OFICIAL DE SIMULACIÓN DE PARTIDOS (PONDERACIÓN DINÁMICA 80%/70% - 10% - 10% - 10%)
+## ⚽ REGLAMENTO OFICIAL DE SIMULACIÓN DE PARTIDOS (PONDERACIÓN 70% - 10% - 10% - 10%)
 
-1. **CALIDAD Y JERARQUÍA EN CANCHA (OVR ONCE TITULAR O JUGADORES EN PARTIDO):**
-   - **80% SIN EXPULSIONES (11 vs 11):** Si no hay tarjetas rojas, el **80%** del resultado y rendimiento proviene del OVR medio de los 11 titulares o jugadores activos en cancha.
-   - **70% CON EXPULSIONES (Jugar con 10 o 9):** Si hay expulsiones, el OVR pasa al **70%**, cediendo un **10%** a la penalización por inferioridad numérica.
+1. **70% — CALIDAD Y JERARQUÍA DE PLANTILLA (OVR XI TITULAR):**
+   - El 70% del resultado y de la generación ofensiva/defensiva está regido directamente por la diferencia de OVR de los 11 titulares. La mayor calidad técnica prevalece de manera constante en la posesión, precisión de remates y solidez defensiva.
 
 2. **10% — FACTOR LOCALÍA (VENTAJA DE CAMPO Y AFICIÓN):**
-   - El equipo anfitrión cuenta con un 10% de ventaja estructural reflejada en mayor empuje anímico (+10% en volumen ofensivo y +2.8 puntos de rating efectivo) y mayor dificultad de definición para la visita.
+   - El equipo anfitrión cuenta con un 10% de ventaja estructural reflejada en mayor empuje anímico (+10% en volumen ofensivo y +2.5 puntos de rating efectivo) y mayor dificultad de definición para la visita.
 
-3. **10% — INFERIORIDAD NUMÉRICA / EXPULSIONES (SÓLO SI HAY EXPULSADOS):**
-   - Sufrir una expulsión (tarjeta roja) activa un 10% de penalización por descompensación táctica y vulnerabilidad defensiva. Si no hay expulsiones, este 10% se suma al OVR titular en cancha (alcanzando el 80%).
+3. **10% — INFERIORIDAD NUMÉRICA / EXPULSIONES (JUGAR CON 10 O 9):**
+   - Sufrir una expulsión (tarjeta roja) castiga con un 10% a 15% la capacidad de creación de juego y expone al equipo con un hombre menos a recibir mayor asedio y goles del rival (+15% a +25% de vulnerabilidad).
 
 4. **10% — FACTOR "DAVID CONTRA GOLIAT" (MAGIA Y SORPRESAS DEL FÚTBOL):**
    - Una ventana del 10% de azar contextual donde el equipo modesto (underdog) puede dar la campanada y ganarle al gigante mediante inspiración estelar de su guardameta, repliegue ultradefensivo o contragolpes de máxima efectividad.

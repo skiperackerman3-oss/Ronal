@@ -1,41 +1,33 @@
-# ⚽ REGLAMENTO OFICIAL DEL MOTOR DE SIMULACIÓN DE PARTIDOS
+# ⚖️ REGLAMENTO OFICIAL DE SIMULACIÓN DE PARTIDOS: FÓRMULA PONDERADA (70% - 10% - 10% - 10%)
 
-## 📌 Regla de Distribución de Probabilidad de Victoria
+## 1. Fundamento Conceptual
+En el fútbol real, la calidad técnica y jerarquía colectiva de una plantilla es el factor determinante en la mayoría de los encuentros. Sin embargo, factores circunstanciales e imponderables del juego tienen la capacidad de inclinar la balanza:
 
-El motor de simulación determina los ganadores, resultados y eventos de cada encuentro en función del rendimiento dinámico de los futbolistas en cancha, ajustándose a la siguiente fórmula según la presencia o ausencia de expulsiones:
-
----
-
-### 1️⃣ CASO A: CON EXPULSIONES (Tarjetas Rojas en el Partido)
-Cuando hay al menos un jugador expulsado en el terreno de juego, los pesos del partido se redistribuyen formalmente de la siguiente manera:
-
-| Factor | Porcentaje | Descripción |
-| :--- | :---: | :--- |
-| **OVR Titulares / Activos en Cancha** | **70%** | Media global (OVR) del 11 titular o de los futbolistas activos actualmente en el terreno de juego. |
-| **Penalización por Expulsión** | **10%** | Pérdida de control de juego, reducción del volumen ofensivo y descompensación defensiva por jugar con 10 o 9 hombres. |
-| **Ventaja de Localía** | **10%** | Impulso anímico, apoyo de la afición local y conocimiento del campo (+2.8 pts de rating efectivo para el anfitrión). |
-| **Sorpresa (David vs Goliat)** | **10%** | Azar contextual y margen de magia del fútbol (actuación heroica del portero modesto, errores no forzados o contragolpes letales). |
+$$\text{Poder de Partido (100%)} = \text{Calidad Plantilla (70%)} + \text{Localía (10%)} + \text{Disciplina/Inferioridad (10%)} + \text{Factor David vs Goliat (10%)}$$
 
 ---
 
-### 2️⃣ CASO B: SIN EXPULSIONES (Partido 11 vs 11 Completo)
-Cuando no existen tarjetas rojas durante el encuentro, el 10% correspondiente a la disciplina se suma directamente al peso de la calidad futbolística de los titulares:
+## 2. Los 4 Pilares del Motor de Simulación
 
-| Factor | Porcentaje | Descripción |
-| :--- | :---: | :--- |
-| **OVR Titulares / Activos en Cancha** | **80%** | Media global (OVR) de la alineación titular o futbolistas activos en cancha. Determina el 80% de la fuerza del equipo. |
-| **Ventaja de Localía** | **10%** | Impulso anímico, apoyo de la afición local y conocimiento del campo (+2.8 pts de rating efectivo para el anfitrión). |
-| **Sorpresa (David vs Goliat)** | **10%** | Azar contextual y margen de magia del fútbol (actuación heroica del portero modesto, errores no forzados o contragolpes letales). |
+### 1. 🏅 70% — Jerarquía y Calidad de Plantilla (OVR XI Titular)
+* **Peso:** 70% de la probabilidad base de victoria, generación de peligro y solidez defensiva.
+* **Mecánica:** Se calcula la media ponderada del 11 titular en cancha. Equipos con mayor OVR dominan la posesión base, la precisión en pases y la efectividad de definición en el área rival.
 
----
+### 2. 🏟️ 10% — Factor Localía (Ventaja de Campo y Presión de la Grada)
+* **Peso:** 10% de impulso constante para el equipo anfitrión.
+* **Mecánica:** El club local recibe un bono directo de +2.5 a +3.0 en su rating efectivo, aumentando su volumen de llegadas (+10% en ataques) y mermando el porcentaje de definición del visitante (-10%).
 
-## ⚙️ Integración en el Código del Juego
+### 3. 🟥 10% — Inferioridad Numérica / Expulsiones (Jugar con 10 o 9)
+* **Peso:** 10% de penalización severa por cada jugador expulsado.
+* **Mecánica:**
+  * Jugar con un hombre menos reduce un 10% a 15% la capacidad de elaboración y repliegue defensivo.
+  * Con 10 jugadores, el rival encuentra mayores espacios en transición (+15% a +25% de probabilidad de gol concedido).
+  * Con 9 jugadores (doble expulsión), el colapso defensivo es exponencial.
 
-Esta regla está implementada de manera estricta y permanente en los motores de simulación del juego:
-* **`src/utils/matchEngine.ts`**: Simulación minuto a minuto con cambios tácticos y partidos en vivo.
-* **`src/utils/scheduleGenerator.ts`**: Generación de marcadores rápidos (`generateScore`).
-* **`src/utils/cupTournamentEngine.ts`**: Simulación de partidos de torneos y copas.
-
-1. **OVR Activo en Cancha:** Se calcula dinámicamente sobre la media OVR de los futbolistas que están jugando en ese instante (excluyendo expulsados o sustituidos).
-2. **Conmutación Automática:** Al ocurrir una tarjeta roja, el motor conmuta de forma automática el peso del OVR de 80% a 70% y aplica el 10% de vulnerabilidad por inferioridad numérica.
-3. **Mantenimiento:** Esta regla es Inquebrantable e Invariable para todas las ligas y competiciones del juego.
+### 4. ⚔️ 10% — Factor "David contra Goliat" (La Magia y la Sorpresa del Fútbol)
+* **Peso:** 10% de margen de imprevisibilidad en 90 minutos.
+* **Mecánica:**
+  * Ventana calibrada donde el equipo de menor jerarquía (el "modesto" o "underdog") puede dar la campanada mediante:
+    - **Noche inspirada del guardameta modesto** (atajadas imposibles y calificación > 8.5).
+    - **Exceso de confianza o desconcentración del gigante** (errores no forzados en salida).
+    - **Efectividad letal en contragolpe o balón parado** (1 tiro, 1 gol).

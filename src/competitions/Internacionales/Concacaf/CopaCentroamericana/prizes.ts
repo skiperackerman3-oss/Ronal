@@ -16,11 +16,17 @@ import { FinancialLogEntry } from '../../../../services/financialEngine';
  * Previene duplicación registrando cada hito en `awarded_prizes_audit_${club.id}`.
  */
 export function checkAndAwardCopaCentroamericanaPrizes(
-  state: DynamicCupTournamentState
+  state: DynamicCupTournamentState,
+  targetUserClubId: string = ''
 ): CupPrizeEvent[] {
   if (state.id !== COPA_CENTROAMERICANA_CONFIG.id) return [];
 
-  const userClubId = getItemForCurrentSave('selected_club_id') || '';
+  const savedClubStorage = typeof localStorage !== 'undefined' ? localStorage.getItem('cm_saved_club') : null;
+  const userClubId =
+    targetUserClubId ||
+    savedClubStorage ||
+    getItemForCurrentSave('selected_club_id') ||
+    '';
   const userPrizesAwarded: CupPrizeEvent[] = [];
   const pConfig = COPA_CENTROAMERICANA_CONFIG.prizes;
 

@@ -17,9 +17,6 @@ export interface PlayerStatsRecord {
   redCards: number;
   matchesPlayed: number;
   ratingAvgSum: number;
-  cupGoals?: number;
-  cupAssists?: number;
-  cupMatchesPlayed?: number;
   isSuspended?: boolean;
   suspensionReason?: string;
   suspensionRoundsRemaining?: number;
@@ -33,7 +30,6 @@ export interface LeagueStatsMap {
 }
 
 const STORAGE_KEY = 'player_league_stats';
-const PROCESSED_MATCHES_KEY = 'processed_match_ids_stats';
 
 export function getStoredPlayerStats(): LeagueStatsMap {
   try {
@@ -56,9 +52,6 @@ export function saveStoredPlayerStats(stats: LeagueStatsMap) {
         (rec.yellowCards && rec.yellowCards > 0) ||
         (rec.redCards && rec.redCards > 0) ||
         (rec.matchesPlayed && rec.matchesPlayed > 0) ||
-        (rec.cupGoals && rec.cupGoals > 0) ||
-        (rec.cupAssists && rec.cupAssists > 0) ||
-        (rec.cupMatchesPlayed && rec.cupMatchesPlayed > 0) ||
         rec.isSuspended ||
         rec.isInjured
       ) {
@@ -69,42 +62,11 @@ export function saveStoredPlayerStats(stats: LeagueStatsMap) {
   } catch {}
 }
 
-export function getProcessedMatchIds(): string[] {
-  try {
-    const raw = getItemForCurrentSave(PROCESSED_MATCHES_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed;
-      }
-    }
-  } catch {}
-  return [];
-}
-
-export function saveProcessedMatchIds(ids: string[]): void {
-  try {
-    setItemForCurrentSave(PROCESSED_MATCHES_KEY, JSON.stringify(ids));
-  } catch {}
-}
-
 export function recordMatchStats(
   matchState: MatchState,
   allClubs: ClubProfile[]
 ): LeagueStatsMap {
   const statsMap = getStoredPlayerStats();
-
-  const matchId = matchState.match?.id;
-  if (matchId) {
-    const processedIds = getProcessedMatchIds();
-    if (processedIds.includes(matchId)) {
-      // Idempotency protection: match was already processed, do not duplicate statistics
-      return statsMap;
-    }
-  }
-
-  const competitionType = matchState.match?.competitionType || 'LIGA';
-  const isLeagueMatch = competitionType === 'LIGA';
 
   const processTeam = (
     lineup: MatchState['homeLineup'],
@@ -113,7 +75,6 @@ export function recordMatchStats(
     isHome: boolean
   ) => {
     if (!club) return;
-    const starterIds = new Set((lineup || []).map(lp => lp.player?.id).filter(Boolean));
     const teamPlayers = [...(lineup || []), ...(bench || [])];
 
     teamPlayers.forEach(pState => {
@@ -135,9 +96,6 @@ export function recordMatchStats(
           redCards: 0,
           matchesPlayed: 0,
           ratingAvgSum: 0,
-          cupGoals: 0,
-          cupAssists: 0,
-          cupMatchesPlayed: 0,
           isSuspended: false,
           suspensionRoundsRemaining: 0,
           isInjured: false,
@@ -146,29 +104,18 @@ export function recordMatchStats(
       }
 
       const record = statsMap[p.id];
-      const isStarter = starterIds.has(p.id);
-      const hasPlayed = isStarter || Boolean(pState.isSubbedIn);
 
-      // 1. Matches played and rating average
-      if (hasPlayed) {
-        if (isLeagueMatch) {
-          record.matchesPlayed += 1;
-        } else {
-          record.cupMatchesPlayed = (record.cupMatchesPlayed || 0) + 1;
-        }
+      // Update played match
+      if (!pState.isSubbedOut || pState.goals > 0 || pState.yellowCard) {
+        record.matchesPlayed += 1;
         record.ratingAvgSum += pState.ratingMatch;
       }
 
-      // 2. Goals and assists separated by competition
-      if (isLeagueMatch) {
-        record.goals += pState.goals;
-        record.assists += pState.assists;
-      } else {
-        record.cupGoals = (record.cupGoals || 0) + pState.goals;
-        record.cupAssists = (record.cupAssists || 0) + pState.assists;
-      }
+      // Add goals & assists
+      record.goals += pState.goals;
+      record.assists += pState.assists;
 
-      // 3. Cards & Suspensions (apply in all official competitions)
+      // Cards & Suspensions
       if (pState.yellowCard) {
         record.yellowCards += 1;
         if (record.yellowCards % 3 === 0) { // 3 yellow cards = 1 match suspension
@@ -185,7 +132,7 @@ export function recordMatchStats(
         record.suspensionRoundsRemaining = 2; // 2 matches suspension
       }
 
-      // 4. Injuries (apply in all official competitions)
+      // Injuries
       if (pState.injured) {
         record.isInjured = true;
         record.injuryName = 'Lesión muscular en partido';
@@ -196,15 +143,6 @@ export function recordMatchStats(
 
   processTeam(matchState.homeLineup, matchState.homeBench, matchState.match.homeTeam, true);
   processTeam(matchState.awayLineup, matchState.awayBench, matchState.match.awayTeam, false);
-
-  // Register match as processed for idempotency
-  if (matchId) {
-    const processedIds = getProcessedMatchIds();
-    if (!processedIds.includes(matchId)) {
-      processedIds.push(matchId);
-      saveProcessedMatchIds(processedIds);
-    }
-  }
 
   saveStoredPlayerStats(statsMap);
   return statsMap;
@@ -217,22 +155,18 @@ export function decrementSuspensionsAndInjuries(leagueId?: string) {
   Object.values(statsMap).forEach(rec => {
     if (leagueId && rec.leagueId !== leagueId) return;
 
-    if (rec.isSuspended) {
-      const currentRemaining = typeof rec.suspensionRoundsRemaining === 'number' ? rec.suspensionRoundsRemaining : 0;
-      const nextRemaining = Math.max(0, currentRemaining - 1);
-      rec.suspensionRoundsRemaining = nextRemaining;
-      if (nextRemaining === 0) {
+    if (rec.isSuspended && rec.suspensionRoundsRemaining && rec.suspensionRoundsRemaining > 0) {
+      rec.suspensionRoundsRemaining -= 1;
+      if (rec.suspensionRoundsRemaining <= 0) {
         rec.isSuspended = false;
         rec.suspensionReason = undefined;
       }
       changed = true;
     }
 
-    if (rec.isInjured) {
-      const currentWeeks = typeof rec.injuryWeeksRemaining === 'number' ? rec.injuryWeeksRemaining : 0;
-      const nextWeeks = Math.max(0, currentWeeks - 1);
-      rec.injuryWeeksRemaining = nextWeeks;
-      if (nextWeeks === 0) {
+    if (rec.isInjured && rec.injuryWeeksRemaining && rec.injuryWeeksRemaining > 0) {
+      rec.injuryWeeksRemaining -= 1;
+      if (rec.injuryWeeksRemaining <= 0) {
         rec.isInjured = false;
         rec.injuryName = undefined;
       }
@@ -247,7 +181,6 @@ export function decrementSuspensionsAndInjuries(leagueId?: string) {
 
 export function resetStoredPlayerStats() {
   saveStoredPlayerStats({});
-  saveProcessedMatchIds([]);
 }
 
 // Generate roster stats entries for all teams in a league
@@ -280,13 +213,8 @@ export function ensureSeededLeaguePlayerStats(leagueId: string, leagueClubs: Clu
           redCards: 0,
           matchesPlayed: 0,
           ratingAvgSum: 0,
-          cupGoals: 0,
-          cupAssists: 0,
-          cupMatchesPlayed: 0,
           isSuspended: false,
-          suspensionRoundsRemaining: 0,
-          isInjured: false,
-          injuryWeeksRemaining: 0
+          isInjured: false
         };
       }
       result.push(rec);

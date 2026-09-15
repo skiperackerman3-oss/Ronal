@@ -92,7 +92,7 @@ export function getDefaultContractYears(age: number, seed: number = 100): number
   return Math.floor(rand * 2) + 3; // 3 or 4 years
 }
 
-const rosterMemoryCache: Record<string, Player[]> = {};
+var rosterMemoryCache: Record<string, Player[]> = {};
 
 export function clearRosterMemoryCache(): void {
   for (const key of Object.keys(rosterMemoryCache)) {
@@ -265,6 +265,125 @@ export function autoAssignTacticalStarters(roster: Player[], formation: string =
   }));
 }
 
+export type SquadArchetype = 'ESTRELLA' | 'EQUILIBRADO' | 'PROFUNDO' | 'DEPENDIENTE' | 'VETERANO' | 'JOVEN';
+
+export interface ArchetypeProfile {
+  name: SquadArchetype;
+  starters: number[];
+  bench: number[];
+}
+
+export const SQUAD_ARCHETYPES: ArchetypeProfile[] = [
+  { name: 'ESTRELLA',     starters: [+6, +4, +2, +1, 0, 0, -1, -1, -2, -2, -3], bench: [-4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15] },
+  { name: 'EQUILIBRADO', starters: [+3, +2, +1, +1, 0, 0, 0, 0, -1, -1, -2], bench: [-3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14] },
+  { name: 'PROFUNDO',    starters: [+2, +2, +1, +1, 0, 0, 0, 0, 0, -1, -1], bench: [-2, -3, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12] },
+  { name: 'DEPENDIENTE', starters: [+7, +2, +1, 0, -1, -1, -1, -2, -2, -3, -3], bench: [-4, -5, -6, -7, -8, -9, -11, -12, -13, -14, -15, -16] },
+  { name: 'VETERANO',    starters: [+4, +3, +3, +2, +1, 0, 0, -1, -1, -2, -3], bench: [-3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -14, -15] },
+  { name: 'JOVEN',       starters: [+3, +2, +2, +1, 0, 0, -1, -1, -2, -2, -3], bench: [-4, -5, -6, -7, -8, -9, -10, -11, -13, -14, -15, -16] }
+];
+
+/**
+ * Deterministic helper to get club archetype from club.id
+ */
+export function getClubArchetype(clubId: string): ArchetypeProfile {
+  const clubHash = (clubId || '').split('').reduce((acc, char, i) => acc + char.charCodeAt(0) * (i + 1), 0);
+  const archIndex = Math.abs(clubHash) % SQUAD_ARCHETYPES.length;
+  return SQUAD_ARCHETYPES[archIndex];
+}
+
+/**
+ * Dynamic recalibration engine for club rosters.
+ * Guarantees that starting XI OVR matches club.rating ± 1 while producing unique, realistic squad distributions per club.
+ */
+export function recalibrateRosterForClub(club: ClubProfile, roster: Player[]): Player[] {
+  if (!roster || roster.length === 0) return roster;
+  const cr = club.rating || 60;
+
+  const clubHash = (club.id || '').split('').reduce((acc, char, i) => acc + char.charCodeAt(0) * (i + 1), 0);
+  const archIndex = Math.abs(clubHash) % SQUAD_ARCHETYPES.length;
+  const arch = SQUAD_ARCHETYPES[archIndex];
+
+  const baseOffsets = [...arch.starters, ...arch.bench];
+
+  // Micro-variations per slot based on seed to ensure unique distributions per club
+  const offsets: number[] = [];
+  for (let i = 0; i < baseOffsets.length; i++) {
+    const pRand = pseudoRandom(clubHash + i * 41 + 17);
+    let delta = 0;
+    if (pRand > 0.70) delta = 1;
+    else if (pRand < 0.30) delta = -1;
+
+    let val = baseOffsets[i] + delta;
+    if (i > 0) {
+      val = Math.min(offsets[i - 1], val); // Maintain non-increasing hierarchy
+    }
+    offsets.push(val);
+  }
+
+  // Preserve relative quality: sort roster by current rating, starter flag, and age
+  const sorted = [...roster].sort((a, b) => {
+    if (b.rating !== a.rating) return b.rating - a.rating;
+    if (Boolean(b.isStarter) !== Boolean(a.isStarter)) return (b.isStarter ? 1 : 0) - (a.isStarter ? 1 : 0);
+    return (a.age || 25) - (b.age || 25);
+  });
+
+  let mapped = sorted.map((p, idx) => {
+    const off = offsets[Math.min(idx, offsets.length - 1)];
+    const newRating = Math.min(95, Math.max(35, cr + off));
+    return { ...p, rating: newRating };
+  });
+
+  // Assign tactical starters and check starting XI OVR
+  let candidate = autoAssignTacticalStarters(mapped);
+  let xiOvr = calculateStartingXIOvr(candidate);
+  let diff = cr - xiOvr;
+
+  // Exact tuning loop to guarantee starting XI OVR equals club.rating
+  let loopSafety = 0;
+  while (diff !== 0 && loopSafety < 15) {
+    loopSafety++;
+    const starters = candidate.filter(p => p.isStarter);
+    if (starters.length === 0) break;
+
+    if (diff > 0) {
+      for (let i = 0; i < starters.length && diff > 0; i++) {
+        if (starters[i].rating < 95) {
+          starters[i].rating += 1;
+          diff--;
+        }
+      }
+    } else if (diff < 0) {
+      for (let i = starters.length - 1; i >= 0 && diff < 0; i--) {
+        if (starters[i].rating > 35) {
+          starters[i].rating -= 1;
+          diff++;
+        }
+      }
+    }
+
+    const updatedMap = new Map(starters.map(s => [s.id, s]));
+    candidate = candidate.map(p => updatedMap.get(p.id) || p);
+    xiOvr = calculateStartingXIOvr(candidate);
+    diff = cr - xiOvr;
+  }
+
+  // Update finance and potential fields
+  return candidate.map((p, idx) => {
+    const fin = calculatePlayerFinance(p.rating, club.leagueId, p.age, p.position);
+    const existingPot = typeof p.potential === 'number' ? p.potential : p.rating;
+    const seed = idx * 13 + (p.age || 25) + 7;
+    const potData = calculatePlayerPotential(p.rating, p.age || 25, seed);
+    const newPotential = Math.max(existingPot, p.rating, potData.potential);
+
+    return {
+      ...p,
+      valueFormatted: fin.valFormatted,
+      wageFormatted: fin.wageFormatted,
+      potential: newPotential
+    };
+  });
+}
+
 export function getCompleteClubRoster(club: ClubProfile): Player[] {
   if (rosterMemoryCache[club.id]) {
     return rosterMemoryCache[club.id];
@@ -304,9 +423,15 @@ export function getCompleteClubRoster(club: ClubProfile): Player[] {
           };
         });
         
-        // If loaded roster has no starters configured, auto-assign tactical starters
-        const startersCount = loadedRoster.filter(p => p.isStarter).length;
-        const finalLoaded = startersCount === 0 ? autoAssignTacticalStarters(loadedRoster) : loadedRoster;
+        let finalLoaded = loadedRoster.filter(p => p.isStarter).length === 0 
+          ? autoAssignTacticalStarters(loadedRoster) 
+          : loadedRoster;
+        
+        // Ensure starting XI OVR is aligned with club.rating
+        const currentXiOvr = calculateStartingXIOvr(finalLoaded);
+        if (Math.abs((club.rating || 60) - currentXiOvr) > 1) {
+          finalLoaded = autoAssignTacticalStarters(recalibrateRosterForClub(club, finalLoaded));
+        }
         
         rosterMemoryCache[club.id] = finalLoaded;
         return finalLoaded;
@@ -346,256 +471,191 @@ export function getCompleteClubRoster(club: ClubProfile): Player[] {
 
   // Target 23 players total per squad
   const TARGET_COUNT = 23;
+  let fullSquad: Player[] = [];
+
   if (standardizedExisting.length >= TARGET_COUNT) {
-    return standardizedExisting;
-  }
+    fullSquad = standardizedExisting;
+  } else {
+    const result: Player[] = [...standardizedExisting];
+    const existingIds = new Set(standardizedExisting.map(p => p.id));
 
-  const result: Player[] = [...standardizedExisting];
-  const existingIds = new Set(standardizedExisting.map(p => p.id));
+    const homeNation = NATIONALITY_FLAG_MAP[club.leagueId] || { name: club.country || 'Guatemala', flag: club.countryFlag || '🇬🇹', key: 'gt' };
 
-  // Determine nation & key
-  const homeNation = NATIONALITY_FLAG_MAP[club.leagueId] || { name: club.country || 'Guatemala', flag: club.countryFlag || '🇬🇹', key: 'gt' };
+    const foreignNations = [
+      NATIONALITY_FLAG_MAP['argentina'],
+      NATIONALITY_FLAG_MAP['colombia'],
+      NATIONALITY_FLAG_MAP['brazil'],
+      NATIONALITY_FLAG_MAP['uruguay'],
+      NATIONALITY_FLAG_MAP['mexico'],
+      NATIONALITY_FLAG_MAP['costarica'],
+      NATIONALITY_FLAG_MAP['spain']
+    ].filter(Boolean);
 
-  // Foreign options for variety (approx 20% of squad)
-  const foreignNations = [
-    NATIONALITY_FLAG_MAP['argentina'],
-    NATIONALITY_FLAG_MAP['colombia'],
-    NATIONALITY_FLAG_MAP['brazil'],
-    NATIONALITY_FLAG_MAP['uruguay'],
-    NATIONALITY_FLAG_MAP['mexico'],
-    NATIONALITY_FLAG_MAP['costarica'],
-    NATIONALITY_FLAG_MAP['spain']
-  ].filter(Boolean);
-
-  // Position and Role Slots needed to complete 23 players:
-  // POR: 3 (1 Starter, 1 Sub, 1 Youth)
-  // DEF: 7 (4 Starters, 2 Subs, 1 Youth)
-  // MED: 8 (4 Starters, 3 Subs, 1 Youth)
-  // DEL: 5 (2 Starters, 2 Subs, 1 Youth)
-  interface PositionSlot {
-    pos: 'POR' | 'DEF' | 'MED' | 'DEL';
-    role: 'star' | 'starter' | 'sub' | 'youth';
-  }
-
-  const SQUAD_TEMPLATE: PositionSlot[] = [
-    { pos: 'POR', role: 'starter' },
-    { pos: 'POR', role: 'sub' },
-    { pos: 'POR', role: 'youth' },
-    { pos: 'DEF', role: 'star' },
-    { pos: 'DEF', role: 'starter' },
-    { pos: 'DEF', role: 'starter' },
-    { pos: 'DEF', role: 'starter' },
-    { pos: 'DEF', role: 'sub' },
-    { pos: 'DEF', role: 'sub' },
-    { pos: 'DEF', role: 'youth' },
-    { pos: 'MED', role: 'star' },
-    { pos: 'MED', role: 'starter' },
-    { pos: 'MED', role: 'starter' },
-    { pos: 'MED', role: 'starter' },
-    { pos: 'MED', role: 'sub' },
-    { pos: 'MED', role: 'sub' },
-    { pos: 'MED', role: 'sub' },
-    { pos: 'MED', role: 'youth' },
-    { pos: 'DEL', role: 'star' },
-    { pos: 'DEL', role: 'starter' },
-    { pos: 'DEL', role: 'starter' },
-    { pos: 'DEL', role: 'sub' },
-    { pos: 'DEL', role: 'youth' }
-  ];
-
-  // Count existing positions
-  const posCounts = { POR: 0, DEF: 0, MED: 0, DEL: 0 };
-  existing.forEach(p => {
-    if (posCounts[p.position] !== undefined) {
-      posCounts[p.position]++;
+    interface PositionSlot {
+      pos: 'POR' | 'DEF' | 'MED' | 'DEL';
+      role: 'star' | 'starter' | 'sub' | 'youth';
     }
-  });
 
-  // Calculate missing slots from template
-  const neededSlots: PositionSlot[] = [];
-  const requiredCounts = { POR: 3, DEF: 7, MED: 8, DEL: 5 };
-  
-  (['POR', 'DEF', 'MED', 'DEL'] as const).forEach(pos => {
-    const missing = Math.max(0, requiredCounts[pos] - posCounts[pos]);
-    const templateForPos = SQUAD_TEMPLATE.filter(s => s.pos === pos);
-    // Take from the end backwards to ensure we fill appropriately
-    for (let i = 0; i < missing; i++) {
-      const slotIndex = templateForPos.length - 1 - (i % templateForPos.length);
-      neededSlots.push(templateForPos[slotIndex]);
-    }
-  });
+    const SQUAD_TEMPLATE: PositionSlot[] = [
+      { pos: 'POR', role: 'starter' },
+      { pos: 'POR', role: 'sub' },
+      { pos: 'POR', role: 'youth' },
+      { pos: 'DEF', role: 'star' },
+      { pos: 'DEF', role: 'starter' },
+      { pos: 'DEF', role: 'starter' },
+      { pos: 'DEF', role: 'starter' },
+      { pos: 'DEF', role: 'sub' },
+      { pos: 'DEF', role: 'sub' },
+      { pos: 'DEF', role: 'youth' },
+      { pos: 'MED', role: 'star' },
+      { pos: 'MED', role: 'starter' },
+      { pos: 'MED', role: 'starter' },
+      { pos: 'MED', role: 'starter' },
+      { pos: 'MED', role: 'sub' },
+      { pos: 'MED', role: 'sub' },
+      { pos: 'MED', role: 'sub' },
+      { pos: 'MED', role: 'youth' },
+      { pos: 'DEL', role: 'star' },
+      { pos: 'DEL', role: 'starter' },
+      { pos: 'DEL', role: 'starter' },
+      { pos: 'DEL', role: 'sub' },
+      { pos: 'DEL', role: 'youth' }
+    ];
 
-  // Seed base from club ID and global game seed for uniqueness across sessions
-  const gSeed = parseInt(getActiveGameSeed(), 10) || 777;
-  let seed = club.id.split('').reduce((acc, char, idx) => acc + char.charCodeAt(0) * (idx + 1), gSeed);
-  const clubBaseRating = club.rating || 60;
-
-  for (let i = 0; i < neededSlots.length; i++) {
-    seed += 13;
-    const slot = neededSlots[i];
-
-    // Determine nation (80% home nation, 20% foreign)
-    const isForeign = pseudoRandom(seed) > 0.80;
-    const nat = (isForeign ? foreignNations[Math.floor(pseudoRandom(seed + 1) * foreignNations.length)] : homeNation) || homeNation;
-
-    const fnList = FIRST_NAMES[nat.key] || FIRST_NAMES.es;
-    const lnList = LAST_NAMES[nat.key] || LAST_NAMES.es;
-
-    const firstName = fnList[Math.floor(pseudoRandom(seed + 2) * fnList.length)];
-    const lastName = lnList[Math.floor(pseudoRandom(seed + 3) * lnList.length)];
-    const name = `${firstName} ${lastName}`;
-
-    // Realistic Age & Rating strictly based on Official Tier Matrix & Role
-    let age = 24;
-    let rating = clubBaseRating;
-    const tierLevel = getLeagueTierLevel(club.leagueId);
-
-    if (slot.role === 'star') {
-      age = 23 + Math.floor(pseudoRandom(seed + 4) * 8); // 23 - 30
-      if (tierLevel === 'tier1') {
-        rating = 90 + Math.floor(pseudoRandom(seed + 5) * 6); // 90 - 95
-      } else if (tierLevel === 'tier2') {
-        rating = 82 + Math.floor(pseudoRandom(seed + 5) * 6); // 82 - 87
-      } else if (tierLevel === 'tier3') {
-        rating = 74 + Math.floor(pseudoRandom(seed + 5) * 5); // 74 - 78
-      } else if (tierLevel === 'tier4') {
-        rating = 65 + Math.floor(pseudoRandom(seed + 5) * 4); // 65 - 68
-      } else if (tierLevel === 'tier5') {
-        rating = 60 + Math.floor(pseudoRandom(seed + 5) * 5); // 60 - 64
-      } else {
-        rating = 48 + Math.floor(pseudoRandom(seed + 5) * 7); // 48 - 54
+    const posCounts = { POR: 0, DEF: 0, MED: 0, DEL: 0 };
+    existing.forEach(p => {
+      if (posCounts[p.position] !== undefined) {
+        posCounts[p.position]++;
       }
-    } else if (slot.role === 'starter') {
-      age = 22 + Math.floor(pseudoRandom(seed + 4) * 11); // 22 - 32
-      if (tierLevel === 'tier1') {
-        rating = 84 + Math.floor(pseudoRandom(seed + 5) * 6); // 84 - 89
-      } else if (tierLevel === 'tier2') {
-        rating = 77 + Math.floor(pseudoRandom(seed + 5) * 5); // 77 - 81
-      } else if (tierLevel === 'tier3') {
-        rating = 68 + Math.floor(pseudoRandom(seed + 5) * 6); // 68 - 73
-      } else if (tierLevel === 'tier4') {
-        rating = 61 + Math.floor(pseudoRandom(seed + 5) * 4); // 61 - 64
-      } else if (tierLevel === 'tier5') {
-        rating = 54 + Math.floor(pseudoRandom(seed + 5) * 6); // 54 - 59
-      } else {
-        rating = 42 + Math.floor(pseudoRandom(seed + 5) * 6); // 42 - 47
+    });
+
+    const neededSlots: PositionSlot[] = [];
+    const requiredCounts = { POR: 3, DEF: 7, MED: 8, DEL: 5 };
+    
+    (['POR', 'DEF', 'MED', 'DEL'] as const).forEach(pos => {
+      const missing = Math.max(0, requiredCounts[pos] - posCounts[pos]);
+      const templateForPos = SQUAD_TEMPLATE.filter(s => s.pos === pos);
+      for (let i = 0; i < missing; i++) {
+        const slotIndex = templateForPos.length - 1 - (i % templateForPos.length);
+        neededSlots.push(templateForPos[slotIndex]);
       }
-    } else if (slot.role === 'sub') {
-      age = 20 + Math.floor(pseudoRandom(seed + 4) * 14); // 20 - 33
-      if (tierLevel === 'tier1') {
-        rating = 78 + Math.floor(pseudoRandom(seed + 5) * 6); // 78 - 83
-      } else if (tierLevel === 'tier2') {
-        rating = 72 + Math.floor(pseudoRandom(seed + 5) * 5); // 72 - 76
-      } else if (tierLevel === 'tier3') {
-        rating = 60 + Math.floor(pseudoRandom(seed + 5) * 8); // 60 - 67
-      } else if (tierLevel === 'tier4') {
-        rating = 54 + Math.floor(pseudoRandom(seed + 5) * 7); // 54 - 60
-      } else if (tierLevel === 'tier5') {
-        rating = 48 + Math.floor(pseudoRandom(seed + 5) * 6); // 48 - 53
+    });
+
+    const gSeed = parseInt(getActiveGameSeed(), 10) || 777;
+    let seed = club.id.split('').reduce((acc, char, idx) => acc + char.charCodeAt(0) * (idx + 1), gSeed);
+    const clubBaseRating = club.rating || 60;
+
+    for (let i = 0; i < neededSlots.length; i++) {
+      seed += 13;
+      const slot = neededSlots[i];
+
+      const isForeign = pseudoRandom(seed) > 0.80;
+      const nat = (isForeign ? foreignNations[Math.floor(pseudoRandom(seed + 1) * foreignNations.length)] : homeNation) || homeNation;
+
+      const fnList = FIRST_NAMES[nat.key] || FIRST_NAMES.es;
+      const lnList = LAST_NAMES[nat.key] || LAST_NAMES.es;
+
+      const firstName = fnList[Math.floor(pseudoRandom(seed + 2) * fnList.length)];
+      const lastName = lnList[Math.floor(pseudoRandom(seed + 3) * lnList.length)];
+      const name = `${firstName} ${lastName}`;
+
+      let age = 24;
+      let rating = clubBaseRating;
+
+      if (slot.role === 'star') {
+        age = 23 + Math.floor(pseudoRandom(seed + 4) * 8);
+        rating = Math.min(95, clubBaseRating + 3);
+      } else if (slot.role === 'starter') {
+        age = 22 + Math.floor(pseudoRandom(seed + 4) * 11);
+        rating = Math.min(95, clubBaseRating + Math.floor(pseudoRandom(seed + 5) * 2));
+      } else if (slot.role === 'sub') {
+        age = 20 + Math.floor(pseudoRandom(seed + 4) * 14);
+        rating = Math.max(35, clubBaseRating - (4 + Math.floor(pseudoRandom(seed + 5) * 4)));
       } else {
-        rating = 38 + Math.floor(pseudoRandom(seed + 5) * 4); // 38 - 41
+        age = 17 + Math.floor(pseudoRandom(seed + 4) * 4);
+        rating = Math.max(35, clubBaseRating - (10 + Math.floor(pseudoRandom(seed + 5) * 5)));
       }
-    } else { // youth
-      age = 17 + Math.floor(pseudoRandom(seed + 4) * 4); // 17 - 20
-      if (tierLevel === 'tier1') {
-        rating = 70 + Math.floor(pseudoRandom(seed + 5) * 8); // 70 - 77
-      } else if (tierLevel === 'tier2') {
-        rating = 64 + Math.floor(pseudoRandom(seed + 5) * 8); // 64 - 71
-      } else if (tierLevel === 'tier3') {
-        rating = 52 + Math.floor(pseudoRandom(seed + 5) * 8); // 52 - 59
-      } else if (tierLevel === 'tier4') {
-        rating = 48 + Math.floor(pseudoRandom(seed + 5) * 6); // 48 - 53
-      } else if (tierLevel === 'tier5') {
-        rating = 42 + Math.floor(pseudoRandom(seed + 5) * 6); // 42 - 47
-      } else {
-        rating = 35 + Math.floor(pseudoRandom(seed + 5) * 5); // 35 - 39
+
+      const { valFormatted, wageFormatted } = calculatePlayerFinance(rating, club.leagueId, age, slot.pos);
+
+      const playerId = `${club.id}_gen_${result.length + 1}`;
+      if (!existingIds.has(playerId)) {
+        const initialProg = Math.floor(5 + (pseudoRandom(seed + 10) * 26));
+        const potData = calculatePlayerPotential(rating, age, seed + 77);
+        result.push({
+          id: playerId,
+          name,
+          age,
+          position: slot.pos,
+          rating,
+          valueFormatted: valFormatted,
+          wageFormatted,
+          nationality: nat.name,
+          flag: nat.flag,
+          contractYears: getDefaultContractYears(age, seed + 99),
+          progressionPercent: initialProg,
+          potential: potData.potential,
+          potentialRevealed: false,
+          potentialStatus: potData.potentialStatus,
+          standoutMatchesCount: 0,
+          scoutingReportSummary: potData.scoutingReportSummary
+        });
+        existingIds.add(playerId);
       }
     }
 
-    const { valFormatted, wageFormatted } = calculatePlayerFinance(rating, club.leagueId, age, slot.pos);
+    while (result.length < TARGET_COUNT) {
+      seed += 19;
+      const defaultPos = SQUAD_TEMPLATE[result.length % SQUAD_TEMPLATE.length];
+      const fnList = FIRST_NAMES[homeNation.key] || FIRST_NAMES.es;
+      const lnList = LAST_NAMES[homeNation.key] || LAST_NAMES.es;
+      const firstName = fnList[Math.floor(pseudoRandom(seed + 1) * fnList.length)];
+      const lastName = lnList[Math.floor(pseudoRandom(seed + 2) * lnList.length)];
+      const name = `${firstName} ${lastName}`;
+      const age = 19 + Math.floor(pseudoRandom(seed + 3) * 6);
+      const rating = Math.max(38, clubBaseRating - (4 + Math.floor(pseudoRandom(seed + 4) * 5)));
+      const { valFormatted, wageFormatted } = calculatePlayerFinance(rating, club.leagueId, age, defaultPos.pos);
 
-    const playerId = `${club.id}_gen_${result.length + 1}`;
-    if (!existingIds.has(playerId)) {
-      const initialProg = Math.floor(5 + (pseudoRandom(seed + 10) * 26));
-      const potData = calculatePlayerPotential(rating, age, seed + 77);
-      result.push({
-        id: playerId,
-        name,
-        age,
-        position: slot.pos,
-        rating,
-        valueFormatted: valFormatted,
-        wageFormatted,
-        nationality: nat.name,
-        flag: nat.flag,
-        contractYears: getDefaultContractYears(age, seed + 99),
-        progressionPercent: initialProg,
-        potential: potData.potential,
-        potentialRevealed: false,
-        potentialStatus: potData.potentialStatus,
-        standoutMatchesCount: 0,
-        scoutingReportSummary: potData.scoutingReportSummary
-      });
-      existingIds.add(playerId);
+      const playerId = `${club.id}_gen_${result.length + 1}`;
+      if (!existingIds.has(playerId)) {
+        const initialProg = Math.floor(5 + (pseudoRandom(seed + 12) * 26));
+        const potData = calculatePlayerPotential(rating, age, seed + 88);
+        result.push({
+          id: playerId,
+          name,
+          age,
+          position: defaultPos.pos,
+          rating,
+          valueFormatted: valFormatted,
+          wageFormatted,
+          nationality: homeNation.name,
+          flag: homeNation.flag,
+          contractYears: getDefaultContractYears(age, seed + 101),
+          progressionPercent: initialProg,
+          potential: potData.potential,
+          potentialRevealed: false,
+          potentialStatus: potData.potentialStatus,
+          standoutMatchesCount: 0,
+          scoutingReportSummary: potData.scoutingReportSummary
+        });
+        existingIds.add(playerId);
+      }
     }
-  }
 
-  // If still under TARGET_COUNT, add remaining generic slot
-  while (result.length < TARGET_COUNT) {
-    seed += 19;
-    const defaultPos = SQUAD_TEMPLATE[result.length % SQUAD_TEMPLATE.length];
-    const fnList = FIRST_NAMES[homeNation.key] || FIRST_NAMES.es;
-    const lnList = LAST_NAMES[homeNation.key] || LAST_NAMES.es;
-    const firstName = fnList[Math.floor(pseudoRandom(seed + 1) * fnList.length)];
-    const lastName = lnList[Math.floor(pseudoRandom(seed + 2) * lnList.length)];
-    const name = `${firstName} ${lastName}`;
-    const age = 19 + Math.floor(pseudoRandom(seed + 3) * 6);
-    const rating = Math.max(38, clubBaseRating - (4 + Math.floor(pseudoRandom(seed + 4) * 5)));
-    const { valFormatted, wageFormatted } = calculatePlayerFinance(rating, club.leagueId, age, defaultPos.pos);
-
-    const playerId = `${club.id}_gen_${result.length + 1}`;
-    if (!existingIds.has(playerId)) {
-      const initialProg = Math.floor(5 + (pseudoRandom(seed + 12) * 26));
-      const potData = calculatePlayerPotential(rating, age, seed + 88);
-      result.push({
-        id: playerId,
-        name,
-        age,
-        position: defaultPos.pos,
-        rating,
-        valueFormatted: valFormatted,
-        wageFormatted,
-        nationality: homeNation.name,
-        flag: homeNation.flag,
-        contractYears: getDefaultContractYears(age, seed + 101),
-        progressionPercent: initialProg,
-        potential: potData.potential,
-        potentialRevealed: false,
-        potentialStatus: potData.potentialStatus,
-        standoutMatchesCount: 0,
-        scoutingReportSummary: potData.scoutingReportSummary
-      });
-      existingIds.add(playerId);
-    }
+    fullSquad = result;
   }
 
   // Ensure all players have an agent attached
-  const finalResult = result.map(p => ({
+  const squadWithAgents = fullSquad.map(p => ({
     ...p,
     agent: p.agent || getPlayerAgent(p)
   }));
 
-  // Sort squad: POR first, then DEF, MED, DEL, sorted by Rating desc inside position
-  const posOrder: Record<string, number> = { POR: 1, DEF: 2, MED: 3, DEL: 4 };
-  const finalSorted = finalResult.sort((a, b) => {
-    if (posOrder[a.position] !== posOrder[b.position]) {
-      return posOrder[a.position] - posOrder[b.position];
-    }
-    return b.rating - a.rating;
-  });
+  // Recalibrate ratings to guarantee exact starting XI alignment with club.rating
+  const recalibratedSquad = recalibrateRosterForClub(club, squadWithAgents);
 
-  const startersCount = finalSorted.filter(p => p.isStarter).length;
-  const withStarters = startersCount === 0 ? autoAssignTacticalStarters(finalSorted) : finalSorted;
+  const startersCount = recalibratedSquad.filter(p => p.isStarter).length;
+  const withStarters = startersCount === 0 ? autoAssignTacticalStarters(recalibratedSquad) : recalibratedSquad;
 
   rosterMemoryCache[club.id] = withStarters;
   return withStarters;
@@ -648,167 +708,23 @@ export function calculateDynamicClubRating(roster: Player[]): number {
 }
 
 /**
- * Matriz oficial de compatibilidad de demarcación para sustituciones tácticas:
- * 1. Misma posición exacta
- * 2. Posición táctica adyacente o compatible
- * 3. Demarcación de campo alternativa
- * 4. Portero solo en caso extremo si no queda ningún jugador de campo disponible
- */
-const POSITIONAL_COMPATIBILITY: Record<string, Array<'POR' | 'DEF' | 'MED' | 'DEL'>> = {
-  POR: ['POR', 'DEF', 'MED', 'DEL'],
-  DEF: ['DEF', 'MED', 'DEL', 'POR'],
-  MED: ['MED', 'DEL', 'DEF', 'POR'],
-  DEL: ['DEL', 'MED', 'DEF', 'POR']
-};
-
-/**
  * Calculates the average OVR of the starting XI (once inicial).
  * Sums the OVR of the 11 starting players and divides by 11.
- * Strictly respects:
- * - User/tactical lineup (isStarter)
- * - Available players (excluding injured and suspended footballers)
- * - Positional tactical replacements when vacancies occur
- * - Precise floating-point average without premature integer truncation (e.g. 79.64)
  */
 export function calculateStartingXIOvr(roster: Player[]): number {
   if (!roster || roster.length === 0) return 60;
   
-  let statsMap: Record<string, { isSuspended?: boolean; isInjured?: boolean }> = {};
-  try {
-    const raw = getItemForCurrentSave('player_league_stats');
-    if (raw) statsMap = JSON.parse(raw);
-  } catch {}
-
-  // Filter out suspended and injured players to get real available roster
-  const availableRoster = roster.filter(p => !statsMap[p.id]?.isSuspended && !statsMap[p.id]?.isInjured);
-  const pool = availableRoster.length >= 11 ? availableRoster : roster;
-
   const explicitStarters = roster.filter(p => p.isStarter);
   let starters: Player[] = [];
-  const selectedIds = new Set<string>();
-
   if (explicitStarters.length === 11) {
-    // Keep available original starters as the foundation
-    const availableExplicit = explicitStarters.filter(p => pool.some(avail => avail.id === p.id));
-    const missingStarters = explicitStarters.filter(p => !pool.some(avail => avail.id === p.id));
-
-    availableExplicit.forEach(p => {
-      starters.push(p);
-      selectedIds.add(p.id);
-    });
-
-    // Replace each missing starter with a compatible player from the available pool
-    for (const missing of missingStarters) {
-      const preferredPositions = POSITIONAL_COMPATIBILITY[missing.position] || ['MED', 'DEL', 'DEF', 'POR'];
-      let replacement: Player | undefined = undefined;
-
-      for (const pos of preferredPositions) {
-        const candidates = pool.filter(p => !selectedIds.has(p.id) && p.position === pos)
-                               .sort((a, b) => b.rating - a.rating);
-        if (candidates.length > 0) {
-          replacement = candidates[0];
-          break;
-        }
-      }
-
-      if (!replacement) {
-        const fallbackCandidates = pool.filter(p => !selectedIds.has(p.id))
-                                       .sort((a, b) => b.rating - a.rating);
-        if (fallbackCandidates.length > 0) {
-          replacement = fallbackCandidates[0];
-        }
-      }
-
-      if (replacement) {
-        starters.push(replacement);
-        selectedIds.add(replacement.id);
-      }
-    }
-  } else if (explicitStarters.length > 0 && explicitStarters.length < 11) {
-    // Partially configured starters: keep available explicit starters
-    const availableExplicit = explicitStarters.filter(p => pool.some(avail => avail.id === p.id));
-    availableExplicit.forEach(p => {
-      starters.push(p);
-      selectedIds.add(p.id);
-    });
-
-    // Fill remaining positions based on balanced 4-4-2 target
-    const target = { POR: 1, DEF: 4, MED: 4, DEL: 2 };
-    for (const pos of ['POR', 'DEF', 'MED', 'DEL'] as const) {
-      const currentCount = starters.filter(p => p.position === pos).length;
-      const needed = Math.max(0, target[pos] - currentCount);
-      if (needed > 0) {
-        const candidates = pool.filter(p => !selectedIds.has(p.id) && p.position === pos)
-                               .sort((a, b) => b.rating - a.rating);
-        const toAdd = candidates.slice(0, needed);
-        toAdd.forEach(p => {
-          starters.push(p);
-          selectedIds.add(p.id);
-        });
-      }
-    }
-
-    while (starters.length < 11 && pool.length > starters.length) {
-      const remaining = pool.filter(p => !selectedIds.has(p.id)).sort((a, b) => b.rating - a.rating);
-      if (remaining.length === 0) break;
-      starters.push(remaining[0]);
-      selectedIds.add(remaining[0].id);
-    }
+    starters = explicitStarters;
   } else {
-    // Unconfigured starters: pick tactical 4-4-2 from available pool
-    const target = { POR: 1, DEF: 4, MED: 4, DEL: 2 };
-    for (const pos of ['POR', 'DEF', 'MED', 'DEL'] as const) {
-      const needed = target[pos];
-      const candidates = pool.filter(p => !selectedIds.has(p.id) && p.position === pos)
-                             .sort((a, b) => b.rating - a.rating);
-      const chosen = candidates.slice(0, needed);
-      chosen.forEach(p => {
-        starters.push(p);
-        selectedIds.add(p.id);
-      });
-    }
-
-    while (starters.length < 11 && pool.length > starters.length) {
-      const remaining = pool.filter(p => !selectedIds.has(p.id)).sort((a, b) => b.rating - a.rating);
-      if (remaining.length === 0) break;
-      starters.push(remaining[0]);
-      selectedIds.add(remaining[0].id);
-    }
+    const sorted = [...roster].sort((a, b) => b.rating - a.rating);
+    starters = sorted.slice(0, 11);
   }
-
-  // Final safety check: ensure exactly 11 players if pool has >= 11
-  while (starters.length < 11 && pool.length > starters.length) {
-    const remaining = pool.filter(p => !selectedIds.has(p.id)).sort((a, b) => b.rating - a.rating);
-    if (remaining.length === 0) break;
-    starters.push(remaining[0]);
-    selectedIds.add(remaining[0].id);
-  }
-
+  
   const sum = starters.reduce((acc, p) => acc + p.rating, 0);
-  // Conservar precisión decimal exacta con 2 decimales sin truncamiento entero prematuro
-  return Math.round((sum / Math.max(1, starters.length)) * 100) / 100;
-}
-
-/**
- * Resolves the actual effective starting XI rating for a club.
- * Reads the actual roster (including saved transfers and line-up modifications),
- * returning the starting XI OVR (e.g. 69 for user's upgraded squad).
- */
-export function getClubEffectiveRating(club: ClubProfile | string | undefined): number {
-  if (!club) return 60;
-  const clubObj = typeof club === 'string'
-    ? ALL_DATABASE_CLUBS.find(c => c.id === club || c.name.toLowerCase() === club.toLowerCase() || c.shortName.toLowerCase() === club.toLowerCase())
-    : club;
-  if (!clubObj) return 60;
-
-  try {
-    const roster = getCompleteClubRoster(clubObj);
-    if (roster && roster.length > 0) {
-      return calculateStartingXIOvr(roster);
-    }
-  } catch {}
-
-  return clubObj.rating || 60;
+  return Math.round(sum / Math.max(1, starters.length));
 }
 
 export interface TacticalAttributeItem {
@@ -999,7 +915,7 @@ export function standardizeClubProfile(club: ClubProfile): ClubProfile {
 
   return {
     ...club,
-    rating: dynamicRating,
+    dynamicRating,
     players: roster,
     wageBudgetFormatted: wageFormatted,
     budgetFormatted

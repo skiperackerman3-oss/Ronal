@@ -1,7 +1,7 @@
 import { ClubProfile, ScheduledMatch, TournamentRules } from '../types';
 import { ALL_TOURNAMENT_RULES, ALL_DATABASE_CLUBS, ALL_NATIONAL_CUPS } from '../data/clubs';
 import { getCupTournamentData, findClubByNameOrHint, findRecordedMatchResult } from './cupTournamentEngine';
-import { getClubEffectiveRating } from './players';
+import { getCompleteClubRoster, calculateStartingXIOvr } from './players';
 
 // Hash string to 32-bit integer for deterministic seeded randomness
 function hashString(str: string): number {
@@ -23,11 +23,32 @@ function createPRNG(seed: number): () => number {
   };
 }
 
-import { generateScore, calculateMatchProbabilitiesAndWinner, type MatchCalculationParams, type MatchDebugLog, type MatchOutcome } from './matchEngine';
+/**
+ * Returns the Starting XI OVR of a club using the canonical calculateStartingXIOvr,
+ * falling back to club.rating when roster is unavailable or incomplete.
+ */
+import { simulateQuickScore } from './matchSimulator';
 
-// Re-export canonical match calculation engine from matchEngine.ts (Un Solo Motor de Partidos)
-export { generateScore, calculateMatchProbabilitiesAndWinner };
-export type { MatchCalculationParams, MatchDebugLog, MatchOutcome };
+function getTeamXIOvr(club: ClubProfile | undefined | null): number {
+  if (!club) return 62;
+  const roster = getCompleteClubRoster(club);
+  if (roster && roster.length >= 11) {
+    return calculateStartingXIOvr(roster);
+  }
+  return club.rating || 62;
+}
+
+// Canonical score generator delegating directly to the Match Engine
+export function generateScore(
+  homeRating: number, 
+  awayRating: number, 
+  _rng?: () => number,
+  _homeRedCards?: number,
+  _awayRedCards?: number
+) {
+  const sim = simulateQuickScore(homeRating, awayRating);
+  return { homeGoals: sim.homeGoals, awayGoals: sim.awayGoals };
+}
 
 // Generate realistic date strings for rounds (strictly respecting official weekdays & seasonal windows)
 export function getRoundDate(
@@ -296,9 +317,9 @@ export function generateLeagueSchedule(
         const isLive = roundNumber === currentRound && !recorded;
 
         // Deterministic unique seed per match, season and tournament type
-        const matchSeed = hashString(`${matchId}_seed${gameSeed}`);
+        const matchSeed = hashString(`${leagueId}_${seasonYear}_${tournamentType}_r${roundNumber}_${actualHome.id}_vs_${actualAway.id}_seed${gameSeed}`);
         const matchRng = createPRNG(matchSeed);
-        const { homeGoals, awayGoals } = generateScore(getClubEffectiveRating(actualHome), getClubEffectiveRating(actualAway), matchRng);
+        const { homeGoals, awayGoals } = generateScore(getTeamXIOvr(actualHome), getTeamXIOvr(actualAway), matchRng);
 
         const stadiumCap = parseInt(actualHome.stadiumCapacity.replace(/\D/g, '')) || 10000;
         const attendance = Math.round(stadiumCap * (0.45 + (actualHome.rating / 100) * 0.4));
@@ -390,7 +411,7 @@ export function generateLeagueSchedule(
             } else if (isFinished || isLive) {
               const fixSeed = hashString(`${natCup.id}_${fix.id}_${gameSeed}`);
               const fixRng = createPRNG(fixSeed);
-              const gen = generateScore(getClubEffectiveRating(homeClub), getClubEffectiveRating(awayClub), fixRng);
+              const gen = generateScore(getTeamXIOvr(homeClub), getTeamXIOvr(awayClub), fixRng);
               hScore = gen.homeGoals;
               aScore = gen.awayGoals;
             }
@@ -453,7 +474,7 @@ export function generateLeagueSchedule(
             } else if (isFinished || isLive) {
               const bSeed = hashString(`${natCup.id}_${matchId}_${gameSeed}`);
               const bRng = createPRNG(bSeed);
-              const gen = generateScore(getClubEffectiveRating(homeClub), getClubEffectiveRating(awayClub), bRng);
+              const gen = generateScore(getTeamXIOvr(homeClub), getTeamXIOvr(awayClub), bRng);
               hScore = gen.homeGoals;
               aScore = gen.awayGoals;
             }
@@ -489,7 +510,7 @@ export function generateLeagueSchedule(
 
           const cupSeed = hashString(`${leagueId}_natcup_${seasonYear}_${tournamentType}_r${roundNumber}_${homeTeam.id}_vs_${awayTeam.id}_seed${gameSeed}`);
           const cupRng = createPRNG(cupSeed);
-          const { homeGoals, awayGoals } = generateScore(getClubEffectiveRating(homeTeam), getClubEffectiveRating(awayTeam), cupRng);
+          const { homeGoals, awayGoals } = generateScore(getTeamXIOvr(homeTeam), getTeamXIOvr(awayTeam), cupRng);
 
           matches.push({
             id: cupMatchId,
@@ -641,7 +662,7 @@ export function generateLeagueSchedule(
             } else if (isFinished || isLive) {
               const fixSeed = hashString(`${interCup.id}_${fix.id}_${gameSeed}`);
               const fixRng = createPRNG(fixSeed);
-              const gen = generateScore(getClubEffectiveRating(homeClub), getClubEffectiveRating(awayClub), fixRng);
+              const gen = generateScore(getTeamXIOvr(homeClub), getTeamXIOvr(awayClub), fixRng);
               hScore = gen.homeGoals;
               aScore = gen.awayGoals;
             }
@@ -705,7 +726,7 @@ export function generateLeagueSchedule(
             } else if (isFinished || isLive) {
               const bSeed = hashString(`${interCup.id}_${matchId}_${gameSeed}`);
               const bRng = createPRNG(bSeed);
-              const gen = generateScore(getClubEffectiveRating(homeClub), getClubEffectiveRating(awayClub), bRng);
+              const gen = generateScore(getTeamXIOvr(homeClub), getTeamXIOvr(awayClub), bRng);
               hScore = gen.homeGoals;
               aScore = gen.awayGoals;
             }

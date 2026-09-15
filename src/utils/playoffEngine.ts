@@ -1,7 +1,7 @@
 import { ClubProfile, ScheduledMatch, TournamentRules } from '../types';
 import { ALL_TOURNAMENT_RULES } from '../data/clubs';
 import { generateScore } from './scheduleGenerator';
-import { getClubEffectiveRating } from './players';
+import { getCompleteClubRoster, calculateStartingXIOvr } from './players';
 
 export interface LiguillaSeries {
   id: string;
@@ -54,10 +54,20 @@ function createPRNG(seed: number): () => number {
   };
 }
 
-// Score generator for liguilla games using 70-10-10-10 rule
-function generateLiguillaScore(homeTeam: ClubProfile, awayTeam: ClubProfile, rng: () => number) {
-  const homeRating = getClubEffectiveRating(homeTeam);
-  const awayRating = getClubEffectiveRating(awayTeam);
+function getClubXIOvr(clubOrRating: ClubProfile | number | undefined | null): number {
+  if (typeof clubOrRating === 'number') return clubOrRating;
+  if (!clubOrRating) return 62;
+  const roster = getCompleteClubRoster(clubOrRating);
+  if (roster && roster.length >= 11) {
+    return calculateStartingXIOvr(roster);
+  }
+  return clubOrRating.rating || 62;
+}
+
+// Score generator for liguilla games using Starting XI OVR and 80-10-10-10 rule
+function generateLiguillaScore(home: ClubProfile | number, away: ClubProfile | number, rng: () => number) {
+  const homeRating = getClubXIOvr(home);
+  const awayRating = getClubXIOvr(away);
   return generateScore(homeRating, awayRating, rng);
 }
 

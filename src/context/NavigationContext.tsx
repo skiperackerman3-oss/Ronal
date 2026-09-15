@@ -4,7 +4,7 @@ import { CENTRAL_CLUBS, GRID_MENU_ITEMS, ALL_TOURNAMENT_RULES, ALL_DATABASE_CLUB
 
 import { getTotalSeasonRounds } from '../utils/playoffEngine';
 import { generateLeagueSchedule, generateScore, clearScheduleCache } from '../utils/scheduleGenerator';
-import { getClubEffectiveRating } from '../utils/players';
+import { simulateFullMatch } from '../utils/matchSimulator';
 
 // Hash string to 32-bit integer for deterministic seeded randomness
 function localHashString(str: string): number {
@@ -27,7 +27,7 @@ function localCreatePRNG(seed: number): () => number {
 }
 import { recordMatchStats, resetStoredPlayerStats } from '../utils/playerStats';
 import { advanceSponsorshipsForNewSeason } from '../utils/sponsorships';
-import { advancePlayerContractsForNewSeason, simulateMatchdayProgression, ProgressionReport, clearRosterMemoryCache } from '../utils/players';
+import { advancePlayerContractsForNewSeason, simulateMatchdayProgression, ProgressionReport, clearRosterMemoryCache, getCompleteClubRoster, calculateStartingXIOvr } from '../utils/players';
 import { resetAllCupTournaments, simulateCupMatchesForRound, simulateCupMatch, getSavedRecordedResults, clearCupEngineMemoryCache, syncAndAwardCupPrizesForUser } from '../utils/cupTournamentEngine';
 import { ALL_NATIONAL_CUPS } from '../data/clubs';
 import { parseFormattedCurrency, LEAGUE_ECONOMIES, getTierBudgetLimits, applyProgressiveAntiInflationTax } from '../utils/finance';
@@ -336,16 +336,27 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     // Automatically check and credit any uncredited cup prizes (e.g. participation bonus, match bonuses)
     const gameSeed = localHashString(selectedClub.id);
     const cupsToCheck = ['copa_centroamericana', 'concacaf_champions_cup', `copa_${selectedClub.leagueId}`];
+    let hasAwardedAnyPrize = false;
     cupsToCheck.forEach(cupId => {
       try {
         const prizes = syncAndAwardCupPrizesForUser(cupId, gameSeed, selectedClub.id);
         if (prizes && prizes.length > 0) {
-          prizes.forEach(p => {
-            addToTreasury(p.prizeUSD, p.description);
-          });
+          hasAwardedAnyPrize = true;
         }
       } catch {}
     });
+
+    if (hasAwardedAnyPrize) {
+      const freshTreasury = getItemForCurrentSave(`treasury_${selectedClub.id}`);
+      if (freshTreasury) {
+        const p = parseInt(freshTreasury, 10);
+        if (!isNaN(p)) setTreasuryBalanceUSD(p);
+      }
+      const freshLogs = getItemForCurrentSave(`financial_logs_${selectedClub.id}`);
+      if (freshLogs) {
+        try { setFinancialLogs(JSON.parse(freshLogs)); } catch {}
+      }
+    }
   }, [selectedClub.id]);
 
   const runPrizeValidationRoutine = (): PrizeValidationReport => {
@@ -433,9 +444,15 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
       setRecordedResults(freshStorage);
 
       if (res.awardedPrizes && res.awardedPrizes.length > 0) {
-        res.awardedPrizes.forEach(p => {
-          addToTreasury(p.prizeUSD, p.description);
-        });
+        const freshTreasury = getItemForCurrentSave(`treasury_${selectedClub.id}`);
+        if (freshTreasury) {
+          const parsed = parseInt(freshTreasury, 10);
+          if (!isNaN(parsed)) setTreasuryBalanceUSD(parsed);
+        }
+        const freshLogs = getItemForCurrentSave(`financial_logs_${selectedClub.id}`);
+        if (freshLogs) {
+          try { setFinancialLogs(JSON.parse(freshLogs)); } catch {}
+        }
       }
     }
 
@@ -674,6 +691,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
 
     // Resolve match result if available
     let actualResult = matchResult;
+    let activeMatchState: MatchState | undefined = latestCompletedMatchState;
     if (!actualResult && actualMatch) {
       const recorded = recordedResults[actualMatch.id];
       if (recorded) {
@@ -681,14 +699,16 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
       } else if (actualMatch.status === 'FINISHED' && actualMatch.homeScore !== undefined && actualMatch.awayScore !== undefined) {
         actualResult = { homeScore: actualMatch.homeScore, awayScore: actualMatch.awayScore };
       } else {
-        // Since it's unplayed, generate a realistic score based on ratings and save it!
-        const matchSeed = localHashString(`${actualMatch.id}_seed${gameSeed}`);
-        const matchRng = localCreatePRNG(matchSeed);
-        const { homeGoals, awayGoals } = generateScore(getClubEffectiveRating(actualMatch.homeTeam), getClubEffectiveRating(actualMatch.awayTeam), matchRng);
-        actualResult = { homeScore: homeGoals, awayScore: awayGoals };
+        // Since it's unplayed, generate realistic simulation through CANONICAL Match Engine!
+        const homeRoster = getCompleteClubRoster(actualMatch.homeTeam);
+        const awayRoster = getCompleteClubRoster(actualMatch.awayTeam);
+        const simRes = simulateFullMatch(actualMatch, homeRoster, awayRoster, selectedClub.id);
         
-        // Record it so it is saved in local storage and any side effects (like cup sync) are processed!
-        recordMatchResult(actualMatch.id, homeGoals, awayGoals);
+        actualResult = { homeScore: simRes.homeGoals, awayScore: simRes.awayGoals };
+        activeMatchState = simRes.matchState;
+        
+        // Record it so it is saved in local storage, stats recorded, and side effects processed!
+        recordMatchResult(actualMatch.id, simRes.homeGoals, simRes.awayGoals, simRes.matchState);
       }
     }
 
@@ -759,9 +779,15 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
         recordedResults
       );
       if (cupSimResult.prizesAwarded && cupSimResult.prizesAwarded.length > 0) {
-        cupSimResult.prizesAwarded.forEach(prize => {
-          addToTreasury(prize.prizeUSD, prize.description);
-        });
+        const freshTreasury = getItemForCurrentSave(`treasury_${selectedClub.id}`);
+        if (freshTreasury) {
+          const parsed = parseInt(freshTreasury, 10);
+          if (!isNaN(parsed)) setTreasuryBalanceUSD(parsed);
+        }
+        const freshLogs = getItemForCurrentSave(`financial_logs_${selectedClub.id}`);
+        if (freshLogs) {
+          try { setFinancialLogs(JSON.parse(freshLogs)); } catch {}
+        }
       }
     } catch {}
 
@@ -778,7 +804,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
           actualResult,
           isHome,
           actualMatch,
-          latestCompletedMatchState
+          activeMatchState
         );
       } else {
         simulateMatchdayProgression(club.id, club.leagueId, undefined, false);

@@ -139,9 +139,6 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
   // Handler: Process Prize Events
   const handleAwardPrizes = (prizes: CupPrizeEvent[]) => {
     if (prizes.length > 0) {
-      prizes.forEach(p => {
-        addToTreasury(p.prizeUSD, p.description);
-      });
       setRecentPrizeAlerts(prev => [...prizes, ...prev]);
     }
   };

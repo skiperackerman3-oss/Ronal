@@ -322,6 +322,7 @@ export interface ClubProfile {
   primaryColor: string;
   secondaryColor: string;
   rating: number;
+  dynamicRating?: number;
   titles: number;
   leaguePoints?: number;
   leaguePlayed?: number;

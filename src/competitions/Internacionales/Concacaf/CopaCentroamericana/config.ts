@@ -20,15 +20,15 @@ export const COPA_CENTROAMERICANA_CONFIG = {
   
   // PREMIOS ECONÓMICOS OFICIALES Y FIDEDIGNOS (CONCACAF COPA CENTROAMERICANA)
   prizes: {
-    participationUSD: 160000,   // €160.000 por participación oficial en fase de grupos
-    groupStageLeaderUSD: 40000, // €40.000 por ser el mejor líder de grupo del torneo
-    groupStageQualifyUSD: 80000,// €80.000 por clasificar a Cuartos de Final
-    quarterFinalsWinUSD: 80000, // €80.000 por ganar Cuartos y clasificar a Semifinales
-    playInWinUSD: 40000,        // €40.000 por ganar el Repechaje Play-In
-    semiFinalsWinUSD: 80000,    // €80.000 por avanzar a la final
-    runnerUpUSD: 80000,        // €80.000 por Subcampeón
-    championUSD: 200000,        // €200.000 por Campeón Oficial
-    cccQualificationBonusUSD: 80000, // €80.000 por boleto a Concacaf Champions Cup
+    participationUSD: 160000,   // $160,000 por participación oficial en fase de grupos
+    groupStageLeaderUSD: 40000, // $40,000 por ser el mejor líder de grupo del torneo
+    groupStageQualifyUSD: 80000,// $80,000 por clasificar a Cuartos de Final
+    quarterFinalsWinUSD: 80000, // $80,000 por ganar Cuartos y clasificar a Semifinales
+    playInWinUSD: 40000,        // $40,000 por ganar el Repechaje Play-In
+    semiFinalsWinUSD: 120000,   // $120,000 por victoria en Semifinal / Pase a Gran Final
+    runnerUpUSD: 200000,        // $200,000 por Subcampeón
+    championUSD: 350000,        // $350,000 por Campeón Oficial
+    cccQualificationBonusUSD: 80000, // $80,000 por boleto a Concacaf Champions Cup
     goldenBootUSD: 25000,
     fairPlayUSD: 15000
   }

@@ -13,15 +13,18 @@ import {
   ScheduledMatch
 } from '../types';
 import { ALL_DATABASE_CLUBS, ALL_NATIONAL_CUPS, ALL_INTERNATIONAL_COMPETITIONS, LEAGUES } from '../data/clubs';
-import { getCompleteClubRoster, getClubEffectiveRating } from './players';
+import { getCompleteClubRoster, calculateStartingXIOvr } from './players';
 import { generateScore } from './scheduleGenerator';
+import { simulateFullMatch } from './matchSimulator';
+import { recordMatchStats } from './playerStats';
 import { getItemForCurrentSave, setItemForCurrentSave, removeItemForCurrentSave } from './saveManager';
 import {
   buildCopaCentroamericanaInitialState,
   recalculateCopaCentroamericanaStandings,
   advanceCopaCentroamericanaKnockout,
   checkAndAwardCopaCentroamericanaPrizes,
-  updateCopaCentroamericanaQualifiersRank
+  updateCopaCentroamericanaQualifiersRank,
+  COPA_CENTROAMERICANA_CONFIG
 } from '../competitions/Internacionales/Concacaf/CopaCentroamericana';
 
 // In-Memory Cache for ultra-fast UI rendering without LocalStorage thrashing
@@ -190,11 +193,11 @@ export const TOURNAMENT_PRIZE_MATRIX: Record<
 > = {
   // CONCACAF
   copa_centroamericana: {
-    groupStageQualifyUSD: 80000,
-    quarterFinalsWinUSD: 80000,
-    semiFinalsWinUSD: 120000,
-    runnerUpUSD: 200000,
-    championUSD: 350000
+    groupStageQualifyUSD: COPA_CENTROAMERICANA_CONFIG.prizes.groupStageQualifyUSD,
+    quarterFinalsWinUSD: COPA_CENTROAMERICANA_CONFIG.prizes.quarterFinalsWinUSD,
+    semiFinalsWinUSD: COPA_CENTROAMERICANA_CONFIG.prizes.semiFinalsWinUSD,
+    runnerUpUSD: COPA_CENTROAMERICANA_CONFIG.prizes.runnerUpUSD,
+    championUSD: COPA_CENTROAMERICANA_CONFIG.prizes.championUSD
   },
   concacaf_champions_cup: {
     groupStageQualifyUSD: 50000,
@@ -1957,7 +1960,7 @@ function checkAndAwardCupPrizes(
   userClubId: string
 ): CupPrizeEvent[] {
   if (cupId === 'copa_centroamericana') {
-    return checkAndAwardCopaCentroamericanaPrizes(state);
+    return checkAndAwardCopaCentroamericanaPrizes(state, userClubId);
   }
 
   if (!userClubId) return [];
@@ -2129,16 +2132,14 @@ export function simulateCupMatch(
   const awayRoster = awayClub ? getCompleteClubRoster(awayClub) : [];
 
   const getXIOvr = (roster: typeof homeRoster, defaultRating: number) => {
-    if (roster.length >= 11) {
-      const sorted = [...roster].sort((a, b) => b.rating - a.rating);
-      const top11 = sorted.slice(0, 11);
-      return Math.round(top11.reduce((sum, p) => sum + p.rating, 0) / 11);
+    if (roster && roster.length >= 11) {
+      return calculateStartingXIOvr(roster);
     }
     return defaultRating;
   };
 
-  const homeRating = getClubEffectiveRating(homeClub || homeTeamName);
-  const awayRating = getClubEffectiveRating(awayClub || awayTeamName);
+  const homeRating = getXIOvr(homeRoster, homeClub ? homeClub.rating : 62);
+  const awayRating = getXIOvr(awayRoster, awayClub ? awayClub.rating : 60);
 
   const matchSeed = hashString(`${cupId}_${matchId}_${homeTeamName}_${awayTeamName}_${gameSeed}`);
   const rng = createPRNG(matchSeed);
@@ -2154,10 +2155,26 @@ export function simulateCupMatch(
       homeScore = rec.homeScore;
       awayScore = rec.awayScore;
     } else {
-      // Unified simulation strictly governed by 70% XI OVR / 10% Localía / 10% Red Cards / 10% David vs Goliath
-      const sim = generateScore(homeRating, awayRating, rng);
-      homeScore = sim.homeGoals;
-      awayScore = sim.awayGoals;
+      // Unified simulation strictly executed through CANONICAL Match Engine
+      const cupMatchObj: ScheduledMatch = {
+        id: matchId,
+        leagueId: homeClub?.leagueId || 'cup',
+        round: 1,
+        roundName: fixture?.phase || bracketMatch?.legInfo || 'Copa',
+        date: fixture?.date || new Date().toISOString(),
+        homeTeam: homeClub || { id: 'home', name: homeTeamName, rating: homeRating, leagueId: 'cup', leagueName: 'Copa', alias: 'LOC', shortName: 'LOC', country: 'Local', countryFlag: homeTeamFlag, department: '', city: '', stadium: 'Estadio Local', stadiumCapacity: '15000', budgetFormatted: '$1M', wageBudgetFormatted: '$50k', primaryColor: '#1e3a8a', secondaryColor: '#ffffff', titles: 0, realReferenceHint: '' },
+        awayTeam: awayClub || { id: 'away', name: awayTeamName, rating: awayRating, leagueId: 'cup', leagueName: 'Copa', alias: 'VIS', shortName: 'VIS', country: 'Visitante', countryFlag: awayTeamFlag, department: '', city: '', stadium: 'Estadio Visitante', stadiumCapacity: '15000', budgetFormatted: '$1M', wageBudgetFormatted: '$50k', primaryColor: '#b91c1c', secondaryColor: '#ffffff', titles: 0, realReferenceHint: '' },
+        stadium: fixture?.stadium || homeClub?.stadium || 'Estadio',
+        competitionType: cupId.includes('copa_') || cupId.includes('cca_') ? 'INTERNACIONAL' : 'COPA_NACIONAL',
+        competitionName: state.name || 'Copa',
+        status: 'SCHEDULED'
+      };
+
+      const fullSim = simulateFullMatch(cupMatchObj, homeRoster, awayRoster, userClubId);
+      homeScore = fullSim.homeGoals;
+      awayScore = fullSim.awayGoals;
+      matchState = fullSim.matchState;
+      recordMatchStats(fullSim.matchState, ALL_DATABASE_CLUBS);
     }
   }
 
@@ -2175,20 +2192,33 @@ export function simulateCupMatch(
     return defaultScorers[Math.floor(rng() * defaultScorers.length)];
   };
 
-  // Home Goals
-  for (let g = 0; g < homeScore; g++) {
-    const scorerName = getScorerFromRoster(homeRoster, homeTeamName);
-    const isPen = rng() < 0.15;
-    goalEvents.push({ scorerName, teamName: homeTeamName, isPenalty: isPen });
-    updateTopScorer(state.topScorers, scorerName, homeTeamName, homeTeamFlag, 'DEL', isPen);
-  }
+  if (matchState && matchState.events) {
+    const matchGoals = matchState.events.filter(e => e.type === 'goal');
+    matchGoals.forEach(e => {
+      const isHomeGoal = e.team === 'home';
+      const sName = e.scorer ? e.scorer.name : (isHomeGoal ? getScorerFromRoster(homeRoster, homeTeamName) : getScorerFromRoster(awayRoster, awayTeamName));
+      const isPen = e.description?.toLowerCase().includes('penal') || false;
+      const tName = isHomeGoal ? homeTeamName : awayTeamName;
+      const tFlag = isHomeGoal ? homeTeamFlag : awayTeamFlag;
+      goalEvents.push({ scorerName: sName, teamName: tName, isPenalty: isPen });
+      updateTopScorer(state.topScorers, sName, tName, tFlag, e.scorer?.position || 'DEL', isPen);
+    });
+  } else {
+    // Home Goals fallback
+    for (let g = 0; g < homeScore; g++) {
+      const scorerName = getScorerFromRoster(homeRoster, homeTeamName);
+      const isPen = rng() < 0.15;
+      goalEvents.push({ scorerName, teamName: homeTeamName, isPenalty: isPen });
+      updateTopScorer(state.topScorers, scorerName, homeTeamName, homeTeamFlag, 'DEL', isPen);
+    }
 
-  // Away Goals
-  for (let g = 0; g < awayScore; g++) {
-    const scorerName = getScorerFromRoster(awayRoster, awayTeamName);
-    const isPen = rng() < 0.15;
-    goalEvents.push({ scorerName, teamName: awayTeamName, isPenalty: isPen });
-    updateTopScorer(state.topScorers, scorerName, awayTeamName, awayTeamFlag, 'DEL', isPen);
+    // Away Goals fallback
+    for (let g = 0; g < awayScore; g++) {
+      const scorerName = getScorerFromRoster(awayRoster, awayTeamName);
+      const isPen = rng() < 0.15;
+      goalEvents.push({ scorerName, teamName: awayTeamName, isPenalty: isPen });
+      updateTopScorer(state.topScorers, scorerName, awayTeamName, awayTeamFlag, 'DEL', isPen);
+    }
   }
 
   // Get saved recorded results
@@ -2294,13 +2324,29 @@ export function simulateCupMatch(
         if (isSameMatchday) {
           const involvesUser = userClubName && (isSameTeam(siblingFix.homeTeamName, userClubName) || isSameTeam(siblingFix.awayTeamName, userClubName));
           if (!involvesUser) {
-            const sibRng = createPRNG(hashString(`${cupId}_${siblingFix.id}_${gameSeed}`));
             const sHClub = findClubByNameOrHint(siblingFix.homeTeamName);
             const sAClub = findClubByNameOrHint(siblingFix.awayTeamName);
-            const sHRating = getClubEffectiveRating(sHClub || siblingFix.homeTeamName);
-            const sARating = getClubEffectiveRating(sAClub || siblingFix.awayTeamName);
+            const sHRoster = sHClub ? getCompleteClubRoster(sHClub) : [];
+            const sARoster = sAClub ? getCompleteClubRoster(sAClub) : [];
             
-            const { homeGoals: sHScore, awayGoals: sAScore } = generateScore(sHRating, sARating, sibRng);
+            const sibMatchObj: ScheduledMatch = {
+              id: siblingFix.id,
+              leagueId: sHClub?.leagueId || 'cup',
+              round: 1,
+              roundName: siblingFix.phase,
+              date: siblingFix.date || new Date().toISOString(),
+              homeTeam: sHClub || { id: 'home', name: siblingFix.homeTeamName, rating: 60, leagueId: 'cup', leagueName: 'Copa', alias: 'LOC', shortName: 'LOC', country: 'Local', countryFlag: siblingFix.homeTeamFlag, department: '', city: '', stadium: 'Estadio', stadiumCapacity: '15000', budgetFormatted: '$1M', wageBudgetFormatted: '$50k', primaryColor: '#1e3a8a', secondaryColor: '#ffffff', titles: 0, realReferenceHint: '' },
+              awayTeam: sAClub || { id: 'away', name: siblingFix.awayTeamName, rating: 60, leagueId: 'cup', leagueName: 'Copa', alias: 'VIS', shortName: 'VIS', country: 'Visitante', countryFlag: siblingFix.awayTeamFlag, department: '', city: '', stadium: 'Estadio', stadiumCapacity: '15000', budgetFormatted: '$1M', wageBudgetFormatted: '$50k', primaryColor: '#b91c1c', secondaryColor: '#ffffff', titles: 0, realReferenceHint: '' },
+              stadium: siblingFix.stadium || sHClub?.stadium || 'Estadio',
+              competitionType: cupId.includes('copa_') || cupId.includes('cca_') ? 'INTERNACIONAL' : 'COPA_NACIONAL',
+              competitionName: state.name || 'Copa',
+              status: 'SCHEDULED'
+            };
+
+            const sibSim = simulateFullMatch(sibMatchObj, sHRoster, sARoster, userClubId);
+            const sHScore = sibSim.homeGoals;
+            const sAScore = sibSim.awayGoals;
+            recordMatchStats(sibSim.matchState, ALL_DATABASE_CLUBS);
 
             siblingFix.status = 'FINISHED';
             siblingFix.homeScore = sHScore;
@@ -2358,13 +2404,16 @@ export function simulateCupMatch(
               }
             }
 
-            // Add scorers
-            for (let g = 0; g < sHScore; g++) {
-              updateTopScorer(state.topScorers, getScorerFromRoster(sHClub ? getCompleteClubRoster(sHClub) : [], siblingFix.homeTeamName), siblingFix.homeTeamName, siblingFix.homeTeamFlag, 'DEL');
-            }
-            for (let g = 0; g < sAScore; g++) {
-              updateTopScorer(state.topScorers, getScorerFromRoster(sAClub ? getCompleteClubRoster(sAClub) : [], siblingFix.awayTeamName), siblingFix.awayTeamName, siblingFix.awayTeamFlag, 'DEL');
-            }
+            // Add scorers from simulated matchState events
+            const sibGoals = sibSim.matchState.events.filter(e => e.type === 'goal');
+            sibGoals.forEach(e => {
+              const isH = e.team === 'home';
+              const sName = e.scorer ? e.scorer.name : (isH ? getScorerFromRoster(sHRoster, siblingFix.homeTeamName) : getScorerFromRoster(sARoster, siblingFix.awayTeamName));
+              const isPen = e.description?.toLowerCase().includes('penal') || false;
+              const tName = isH ? siblingFix.homeTeamName : siblingFix.awayTeamName;
+              const tFlag = isH ? siblingFix.homeTeamFlag : siblingFix.awayTeamFlag;
+              updateTopScorer(state.topScorers, sName, tName, tFlag, e.scorer?.position || 'DEL', isPen);
+            });
           }
         }
       }
@@ -2380,13 +2429,29 @@ export function simulateCupMatch(
             const involvesUser = userClubName && (isSameTeam(siblingB.homeTeamName, userClubName) || isSameTeam(siblingB.awayTeamName, userClubName));
             const hasFixtures = state.fixtureMatches.some(f => f.id.includes(siblingB.id));
             if (!isPlaceholder && !involvesUser && !hasFixtures) {
-              const sibRng = createPRNG(hashString(`${cupId}_${siblingB.id}_${gameSeed}`));
               const sHClub = findClubByNameOrHint(siblingB.homeTeamName);
               const sAClub = findClubByNameOrHint(siblingB.awayTeamName);
-              const sHRating = getClubEffectiveRating(sHClub || siblingB.homeTeamName);
-              const sARating = getClubEffectiveRating(sAClub || siblingB.awayTeamName);
+              const sHRoster = sHClub ? getCompleteClubRoster(sHClub) : [];
+              const sARoster = sAClub ? getCompleteClubRoster(sAClub) : [];
+              
+              const sibBMObj: ScheduledMatch = {
+                id: siblingB.id,
+                leagueId: sHClub?.leagueId || 'cup',
+                round: 1,
+                roundName: siblingB.legInfo || bRound.name || 'Eliminatoria',
+                date: new Date().toISOString(),
+                homeTeam: sHClub || { id: 'home', name: siblingB.homeTeamName, rating: 60, leagueId: 'cup', leagueName: 'Copa', alias: 'LOC', shortName: 'LOC', country: 'Local', countryFlag: siblingB.homeTeamFlag || '', department: '', city: '', stadium: 'Estadio', stadiumCapacity: '15000', budgetFormatted: '$1M', wageBudgetFormatted: '$50k', primaryColor: '#1e3a8a', secondaryColor: '#ffffff', titles: 0, realReferenceHint: '' },
+                awayTeam: sAClub || { id: 'away', name: siblingB.awayTeamName, rating: 60, leagueId: 'cup', leagueName: 'Copa', alias: 'VIS', shortName: 'VIS', country: 'Visitante', countryFlag: siblingB.awayTeamFlag || '', department: '', city: '', stadium: 'Estadio', stadiumCapacity: '15000', budgetFormatted: '$1M', wageBudgetFormatted: '$50k', primaryColor: '#b91c1c', secondaryColor: '#ffffff', titles: 0, realReferenceHint: '' },
+                stadium: sHClub?.stadium || 'Estadio',
+                competitionType: cupId.includes('copa_') || cupId.includes('cca_') ? 'INTERNACIONAL' : 'COPA_NACIONAL',
+                competitionName: state.name || 'Copa',
+                status: 'SCHEDULED'
+              };
 
-              const { homeGoals: sHScore, awayGoals: sAScore } = generateScore(sHRating, sARating, sibRng);
+              const sibSim = simulateFullMatch(sibBMObj, sHRoster, sARoster, userClubId);
+              const sHScore = sibSim.homeGoals;
+              const sAScore = sibSim.awayGoals;
+              recordMatchStats(sibSim.matchState, ALL_DATABASE_CLUBS);
 
               siblingB.status = 'FINISHED';
               siblingB.homeScore = sHScore;
