@@ -25,6 +25,7 @@ import { checkAndAwardCopaCentroamericanaPrizes } from '../competitions/Internac
 import { getItemForCurrentSave, setItemForCurrentSave } from '../utils/saveManager';
 import { parseFormattedCurrency } from '../utils/finance';
 import { FinancialLogEntry } from './financialEngine';
+import { creditClubTreasury, getClubTreasury, getClubFinancialLogs } from './treasuryService';
 import { ClubProfile } from '../types';
 
 export interface CorrectedDiscrepancy {
@@ -404,20 +405,9 @@ export function validateAndSyncAllCompetitionPrizes(): PrizeValidationReport {
         let awardedPrizeKeys: string[] = savedAuditRaw ? JSON.parse(savedAuditRaw) : [];
         if (!Array.isArray(awardedPrizeKeys)) awardedPrizeKeys = [];
 
-        // Cargar registros financieros guardados del club
-        const logKey = `financial_logs_${club.id}`;
-        const savedLogsRaw = getItemForCurrentSave(logKey);
-        let financialLogs: FinancialLogEntry[] = savedLogsRaw ? JSON.parse(savedLogsRaw) : [];
-        if (!Array.isArray(financialLogs)) financialLogs = [];
-
-        // Cargar tesorería guardada del club
-        const treasuryKey = `treasury_${club.id}`;
-        const savedTreasuryRaw = getItemForCurrentSave(treasuryKey);
-        let currentTreasuryUSD = parseFormattedCurrency(club.budgetFormatted);
-        if (savedTreasuryRaw) {
-          const parsed = parseInt(savedTreasuryRaw, 10);
-          if (!isNaN(parsed)) currentTreasuryUSD = parsed;
-        }
+        // Cargar registros financieros y tesorería guardada del club mediante treasuryService
+        let financialLogs: FinancialLogEntry[] = getClubFinancialLogs(club.id);
+        let currentTreasuryUSD = getClubTreasury(club.id, club.budgetFormatted);
 
         let updatedTreasuryUSD = currentTreasuryUSD;
         let hasNewCorrections = false;
@@ -455,21 +445,18 @@ export function validateAndSyncAllCompetitionPrizes(): PrizeValidationReport {
             compDiscrepanciesCount++;
             hasNewCorrections = true;
 
-            updatedTreasuryUSD += item.amountUSD;
             awardedPrizeKeys.push(item.prizeKey);
 
-            const newLogEntry: FinancialLogEntry = {
-              id: `fin_log_prize_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-              round: 1,
-              date: new Date().toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' }),
-              type: 'income',
+            const result = creditClubTreasury({
+              clubId: club.id,
+              amountUSD: item.amountUSD,
               category: 'Premios de competición',
               description: `✅ [Audit. Corrección] ${item.description}`,
-              amountUSD: item.amountUSD,
-              balanceAfterUSD: updatedTreasuryUSD
-            };
-
-            financialLogs = [newLogEntry, ...financialLogs].slice(0, 100);
+              round: 1,
+              date: new Date().toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' }),
+              transactionId: `fin_log_prize_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
+            });
+            updatedTreasuryUSD = result.newBalanceUSD;
 
             const correctionRecord: CorrectedDiscrepancy = {
               clubId: club.id,
@@ -488,11 +475,9 @@ export function validateAndSyncAllCompetitionPrizes(): PrizeValidationReport {
           }
         });
 
-        // Guardar cambios en el almacenamiento si hubo correcciones
+        // Guardar cambios en el almacenamiento de auditoría si hubo correcciones
         if (hasNewCorrections) {
           setItemForCurrentSave(auditKey, JSON.stringify(awardedPrizeKeys));
-          setItemForCurrentSave(logKey, JSON.stringify(financialLogs));
-          setItemForCurrentSave(treasuryKey, updatedTreasuryUSD.toString());
         }
       });
 
@@ -583,18 +568,8 @@ export function auditCopaCentroamericanaPrizes(): CopaCentroamericanaAuditReport
     let awardedPrizeKeys: string[] = savedAuditRaw ? JSON.parse(savedAuditRaw) : [];
     if (!Array.isArray(awardedPrizeKeys)) awardedPrizeKeys = [];
 
-    const logKey = `financial_logs_${club.id}`;
-    const savedLogsRaw = getItemForCurrentSave(logKey);
-    let financialLogs: FinancialLogEntry[] = savedLogsRaw ? JSON.parse(savedLogsRaw) : [];
-    if (!Array.isArray(financialLogs)) financialLogs = [];
-
-    const treasuryKey = `treasury_${club.id}`;
-    const savedTreasuryRaw = getItemForCurrentSave(treasuryKey);
-    let currentTreasuryUSD = parseFormattedCurrency(club.budgetFormatted);
-    if (savedTreasuryRaw) {
-      const parsed = parseInt(savedTreasuryRaw, 10);
-      if (!isNaN(parsed)) currentTreasuryUSD = parsed;
-    }
+    let financialLogs: FinancialLogEntry[] = getClubFinancialLogs(club.id);
+    let currentTreasuryUSD = getClubTreasury(club.id, club.budgetFormatted);
 
     let updatedTreasuryUSD = currentTreasuryUSD;
     let clubEarnedTotal = 0;
@@ -656,21 +631,18 @@ export function auditCopaCentroamericanaPrizes(): CopaCentroamericanaAuditReport
         discrepanciesFound++;
         clubAdjustedTotal += item.amountUSD;
         totalAdjustedUSD += item.amountUSD;
-        updatedTreasuryUSD += item.amountUSD;
         awardedPrizeKeys.push(item.prizeKey);
 
-        const newLogEntry: FinancialLogEntry = {
-          id: `fin_log_cca_audit_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-          round: parseInt(getItemForCurrentSave('game_round') || '1', 10),
-          date: new Date().toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' }),
-          type: 'income',
+        const result = creditClubTreasury({
+          clubId: club.id,
+          amountUSD: item.amountUSD,
           category: 'Premios de competición',
           description: `✅ [Audit CCA Corrección] ${item.description}`,
-          amountUSD: item.amountUSD,
-          balanceAfterUSD: updatedTreasuryUSD
-        };
-
-        financialLogs = [newLogEntry, ...financialLogs].slice(0, 100);
+          round: parseInt(getItemForCurrentSave('game_round') || '1', 10),
+          date: new Date().toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' }),
+          transactionId: `fin_log_cca_audit_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
+        });
+        updatedTreasuryUSD = result.newBalanceUSD;
 
         const correction: CorrectedDiscrepancy = {
           clubId: club.id,
@@ -690,8 +662,6 @@ export function auditCopaCentroamericanaPrizes(): CopaCentroamericanaAuditReport
 
     if (clubAdjustedTotal > 0) {
       setItemForCurrentSave(auditKey, JSON.stringify(awardedPrizeKeys));
-      setItemForCurrentSave(logKey, JSON.stringify(financialLogs));
-      setItemForCurrentSave(treasuryKey, updatedTreasuryUSD.toString());
     }
 
     clubResults.push({

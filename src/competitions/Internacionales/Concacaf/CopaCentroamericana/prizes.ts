@@ -8,8 +8,7 @@ import { ALL_DATABASE_CLUBS } from '../../../../data/clubs';
 import { isSameTeam } from '../../../../utils/cupTournamentEngine';
 import { COPA_CENTROAMERICANA_CONFIG } from './config';
 import { getItemForCurrentSave, setItemForCurrentSave } from '../../../../utils/saveManager';
-import { parseFormattedCurrency } from '../../../../utils/finance';
-import { FinancialLogEntry } from '../../../../services/financialEngine';
+import { creditClubTreasury } from '../../../../services/treasuryService';
 
 /**
  * Evalúa y otorga todos los premios económicos correspondientes a TODOS los clubes (usuario y IA) en Copa Centroamericana.
@@ -56,34 +55,15 @@ export function checkAndAwardCopaCentroamericanaPrizes(
       awardedPrizeKeys.push(prizeKey);
       setItemForCurrentSave(auditKey, JSON.stringify(awardedPrizeKeys));
 
-      // Update treasury
-      const treasuryKey = `treasury_${club.id}`;
-      const savedTreasuryRaw = getItemForCurrentSave(treasuryKey);
-      let curTreasury = parseFormattedCurrency(club.budgetFormatted);
-      if (savedTreasuryRaw) {
-        const parsed = parseInt(savedTreasuryRaw, 10);
-        if (!isNaN(parsed)) curTreasury = parsed;
-      }
-      const newTreasury = curTreasury + amountUSD;
-      setItemForCurrentSave(treasuryKey, newTreasury.toString());
-
-      // Add financial log
-      const logKey = `financial_logs_${club.id}`;
-      const savedLogsRaw = getItemForCurrentSave(logKey);
-      let logs: FinancialLogEntry[] = savedLogsRaw ? JSON.parse(savedLogsRaw) : [];
-      if (!Array.isArray(logs)) logs = [];
       const gameRoundNum = parseInt(getItemForCurrentSave('game_round') || '1', 10);
-      logs.unshift({
-        id: `prize_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
-        round: gameRoundNum,
-        date: new Date().toISOString().split('T')[0],
-        type: 'income',
+      creditClubTreasury({
+        clubId: club.id,
+        amountUSD,
         category: 'Premios de competición',
-        amountUSD: amountUSD,
-        balanceAfterUSD: newTreasury,
-        description: desc
+        description: desc,
+        round: gameRoundNum,
+        transactionId: `prize_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
       });
-      setItemForCurrentSave(logKey, JSON.stringify(logs));
 
       const event: CupPrizeEvent = {
         tournamentId: state.id,

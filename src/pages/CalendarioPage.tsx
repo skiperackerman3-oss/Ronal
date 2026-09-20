@@ -20,6 +20,7 @@ import { useNavigation } from '../context/NavigationContext';
 import { ALL_LEAGUES, ALL_TOURNAMENT_RULES, ALL_DATABASE_CLUBS, NATIONAL_FEDERATIONS } from '../data/clubs';
 import { generateLeagueSchedule } from '../utils/scheduleGenerator';
 import { computePlayoffBracket } from '../utils/playoffEngine';
+import { calculateLeagueStandings } from '../utils/standingsEngine';
 import { PlayoffBracketView } from '../components/common/PlayoffBracketView';
 import { ScheduledMatch, TournamentRules, ClubProfile } from '../types';
 
@@ -92,34 +93,12 @@ export const CalendarioPage: React.FC = () => {
 
   // Regular season schedule
   const regSchedule = useMemo(() => {
-    return generateLeagueSchedule(activeLeagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults);
-  }, [activeLeagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults]);
+    return generateLeagueSchedule(activeLeagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults, selectedClub?.id);
+  }, [activeLeagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults, selectedClub?.id]);
 
   // Regular season standings for playoff seeding
   const standings = useMemo(() => {
-    const tableMap = new Map<string, { club: ClubProfile; points: number; gd: number; gf: number }>();
-    leagueClubs.forEach(c => tableMap.set(c.id, { club: c, points: 0, gd: 0, gf: 0 }));
-
-    regSchedule.forEach(m => {
-      if (m.competitionType === 'LIGA' && m.status === 'FINISHED' && m.homeScore !== undefined && m.awayScore !== undefined) {
-        const home = tableMap.get(m.homeTeam.id);
-        const away = tableMap.get(m.awayTeam.id);
-        if (home && away) {
-          home.gf += m.homeScore;
-          home.gd += (m.homeScore - m.awayScore);
-          away.gf += m.awayScore;
-          away.gd += (m.awayScore - m.homeScore);
-
-          if (m.homeScore > m.awayScore) home.points += 3;
-          else if (m.awayScore > m.homeScore) away.points += 3;
-          else { home.points += 1; away.points += 1; }
-        }
-      }
-    });
-
-    const rows = Array.from(tableMap.values());
-    rows.sort((a, b) => b.points - a.points || b.gd - a.gd || b.gf - a.gf || b.club.rating - a.club.rating);
-    return rows;
+    return calculateLeagueStandings(leagueClubs, regSchedule);
   }, [leagueClubs, regSchedule]);
 
   // Compute Liguilla Bracket and Playoffs Data
@@ -141,7 +120,7 @@ export const CalendarioPage: React.FC = () => {
         return m.homeTeam.id === viewingClub.id || m.awayTeam.id === viewingClub.id;
       }
       if (filterType === 'LIGA') {
-        return m.competitionType === 'LIGA' && m.round === selectedRound;
+        return m.competitionType === 'LIGA' && (m.week ?? m.round) === selectedRound;
       }
       if (filterType === 'COPA_NACIONAL') {
         return m.competitionType === 'COPA_NACIONAL';
@@ -150,7 +129,7 @@ export const CalendarioPage: React.FC = () => {
         return m.competitionType === 'INTERNACIONAL';
       }
       // ALL: All matches for the selected round (intertwined league + national cup + international fixtures)
-      return m.round === selectedRound;
+      return (m.week ?? m.round) === selectedRound;
     });
   }, [fullSchedule, filterType, selectedRound, viewingClub.id]);
 
@@ -198,30 +177,30 @@ export const CalendarioPage: React.FC = () => {
 
   // Next match for managed club
   const myNextMatch = useMemo(() => {
-    // 1. First, find any unplayed match involving the user's club for the current round (gameRound)
+    // 1. First, find any unplayed match involving the user's club for the current week (gameRound)
     const unplayedCurrent = fullSchedule.find(m => 
       (m.homeTeam.id === viewingClub.id || m.awayTeam.id === viewingClub.id) && 
-      m.round === gameRound &&
+      (m.week ?? m.round) === gameRound &&
       m.status !== 'FINISHED' &&
       !recordedResults[m.id]
     );
     if (unplayedCurrent) return unplayedCurrent;
 
-    // 2. If all matches of the current round are finished, find the first match of the current round (even if finished)
-    // so that the spotlight card shows the latest played match of the round before they click Avanzar
+    // 2. If all matches of the current week are finished, find the first match of the current week (even if finished)
+    // so that the spotlight card shows the latest played match of the week before they click Avanzar
     const currentRoundMatches = fullSchedule.filter(m =>
       (m.homeTeam.id === viewingClub.id || m.awayTeam.id === viewingClub.id) &&
-      m.round === gameRound
+      (m.week ?? m.round) === gameRound
     );
     if (currentRoundMatches.length > 0) {
-      // Return the last one in the current round so the user sees the league match or the most recent match
+      // Return the last one in the current week so the user sees the league match or the most recent match
       return currentRoundMatches[currentRoundMatches.length - 1];
     }
 
     // 3. Fallback to first future match
     return fullSchedule.find(m => 
       (m.homeTeam.id === viewingClub.id || m.awayTeam.id === viewingClub.id) && 
-      m.round >= gameRound
+      (m.week ?? m.round) >= gameRound
     ) || fullSchedule[fullSchedule.length - 1];
   }, [fullSchedule, viewingClub.id, gameRound, recordedResults]);
 
@@ -361,7 +340,7 @@ export const CalendarioPage: React.FC = () => {
                   : 'text-stone-400 hover:text-stone-200'
               }`}
             >
-              Liga Regular (J{selectedRound})
+              Liga Regular (Sem. {selectedRound})
             </button>
             <button
               onClick={() => setFilterType('COPA_NACIONAL')}
@@ -390,11 +369,11 @@ export const CalendarioPage: React.FC = () => {
         {(filterType === 'LIGA' || filterType === 'ALL') && (
           <div className="pt-2 border-t border-stone-800/80 flex flex-col gap-2">
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-thin">
-              <span className="text-[11px] font-bold text-stone-400 mr-1 whitespace-nowrap">Navegar Fecha:</span>
+              <span className="text-[11px] font-bold text-stone-400 mr-1 whitespace-nowrap">Navegar Semana:</span>
               {Array.from({ length: maxRounds }, (_, i) => i + 1).map(r => {
                 const isLiguillaRound = r > playoffData.totalRegularRounds;
-                const roundCup = fullSchedule.find(m => m.round === r && m.competitionType !== 'LIGA');
-                let label = `J${r}`;
+                const roundCup = fullSchedule.find(m => (m.week ?? m.round) === r && m.competitionType !== 'LIGA');
+                let label = `S${r}`;
                 if (isLiguillaRound) {
                   const step = r - playoffData.totalRegularRounds;
                   if (playoffData.totalLiguillaRounds === 6) {
@@ -441,7 +420,7 @@ export const CalendarioPage: React.FC = () => {
             <div className="flex items-center gap-2 text-[11px] font-medium text-stone-400 bg-[#12121b] py-1.5 px-3 rounded-lg border border-stone-800/60">
               <Clock className="h-3.5 w-3.5 text-stone-400 shrink-0" />
               {(() => {
-                const cupInSelectedRound = fullSchedule.find(m => m.round === selectedRound && m.competitionType !== 'LIGA');
+                const cupInSelectedRound = fullSchedule.find(m => (m.week ?? m.round) === selectedRound && m.competitionType !== 'LIGA');
                 if (!cupInSelectedRound) {
                   return (
                     <span>
@@ -474,18 +453,18 @@ export const CalendarioPage: React.FC = () => {
             <Calendar className="h-4 w-4 text-red-500" />
             <span>
               {filterType === 'ALL'
-                ? `Calendario Unificado • Fecha ${selectedRound} (${filteredMatches.length} partidos intercalados)`
+                ? `Calendario Unificado • Semana ${selectedRound} (${filteredMatches.length} partidos intercalados)`
                 : filterType === 'MY_CLUB'
                 ? `Todos los Partidos de ${viewingClub.name} (${filteredMatches.length} encuentros)`
                 : filterType === 'COPA_NACIONAL'
                 ? `Fixture Oficial de Copa Nacional (${filteredMatches.length} partidos)`
                 : filterType === 'INTERNACIONAL'
                 ? `Fixture Oficial de Copas Internacionales (${filteredMatches.length} partidos)`
-                : `Partidos de la Jornada ${selectedRound} (${filteredMatches.length} encuentros)`}
+                : `Partidos de la Semana ${selectedRound} (${filteredMatches.length} encuentros)`}
             </span>
           </h3>
           <span className="text-xs text-stone-400">
-            {filterType === 'MY_CLUB' ? `Todas las Competiciones` : `Fecha ${selectedRound}`}
+            {filterType === 'MY_CLUB' ? `Todas las Competiciones` : `Semana ${selectedRound}`}
           </span>
         </div>
 
@@ -626,7 +605,15 @@ export const CalendarioPage: React.FC = () => {
                 >
                   {/* Round & Competition Info */}
                   <div className="w-full md:w-56 text-center md:text-left">
-                    {match.competitionType === 'COPA_NACIONAL' ? (
+                    {match.status === 'POSTPONED' ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-black uppercase bg-amber-950 border border-amber-600 text-amber-300 mb-1">
+                        ⚠️ APLAZADO
+                      </span>
+                    ) : match.wasPostponed && match.status !== 'FINISHED' ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-black uppercase bg-blue-950 border border-blue-600 text-blue-300 mb-1">
+                        📅 REPROGRAMADO
+                      </span>
+                    ) : match.competitionType === 'COPA_NACIONAL' ? (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-black uppercase bg-amber-950/80 border border-amber-600/70 text-amber-300 mb-1">
                         🏆 {match.roundName}
                       </span>
@@ -640,8 +627,11 @@ export const CalendarioPage: React.FC = () => {
                       </span>
                     )}
                     <div className="text-xs font-bold text-stone-200 truncate">{match.competitionName}</div>
-                    <div className="text-[10px] text-stone-400 flex items-center justify-center md:justify-start gap-1 mt-0.5">
+                    <div className="text-[10px] text-stone-400 flex flex-col justify-center md:justify-start gap-0.5 mt-0.5">
                       <span>📅 {match.date}</span>
+                      {match.originalDate && match.originalDate !== match.date && (
+                        <span className="text-amber-400/90 text-[9px]">Original: {match.originalDate}</span>
+                      )}
                     </div>
                   </div>
 
@@ -666,7 +656,11 @@ export const CalendarioPage: React.FC = () => {
 
                     {/* Score / Status */}
                     <div className="min-w-[70px] text-center">
-                      {match.status === 'FINISHED' ? (
+                      {match.status === 'POSTPONED' ? (
+                        <div className="text-[10px] font-black uppercase px-2 py-1 rounded bg-amber-950 border border-amber-700 text-amber-300">
+                          APLAZADO
+                        </div>
+                      ) : match.status === 'FINISHED' ? (
                         <div className="text-sm font-black font-mono px-2.5 py-1 rounded bg-stone-900 border border-stone-700 text-amber-400">
                           {match.homeScore} - {match.awayScore}
                         </div>
@@ -830,11 +824,24 @@ export const CalendarioPage: React.FC = () => {
             </button>
 
             <div className="text-center space-y-1">
-              <span className="inline-block px-2.5 py-0.5 rounded-md bg-red-950 text-red-400 text-[10px] font-black uppercase">
-                {selectedMatch.roundName}
-              </span>
+              <div className="flex items-center justify-center gap-1.5">
+                <span className="inline-block px-2.5 py-0.5 rounded-md bg-stone-800 text-stone-300 text-[10px] font-black uppercase">
+                  Semana {selectedMatch.week ?? selectedMatch.round}
+                </span>
+                <span className="inline-block px-2.5 py-0.5 rounded-md bg-red-950 text-red-400 text-[10px] font-black uppercase">
+                  {selectedMatch.roundName}
+                </span>
+                {selectedMatch.wasPostponed && (
+                  <span className="inline-block px-2 py-0.5 rounded-md bg-amber-950 border border-amber-600 text-amber-300 text-[10px] font-black uppercase">
+                    Reprogramado
+                  </span>
+                )}
+              </div>
               <h3 className="text-base font-black text-white">{selectedMatch.competitionName}</h3>
               <p className="text-xs text-stone-400">📅 {selectedMatch.date}</p>
+              {selectedMatch.originalDate && selectedMatch.originalDate !== selectedMatch.date && (
+                <p className="text-[10px] text-amber-400/90">Fecha Original: {selectedMatch.originalDate}</p>
+              )}
             </div>
 
             {/* Score Card */}
@@ -872,6 +879,61 @@ export const CalendarioPage: React.FC = () => {
                 <div className="text-[10px] text-stone-400">Rating: {selectedMatch.awayTeam.rating} OVR</div>
               </div>
             </div>
+
+            {/* Goal Scorers Section */}
+            {(selectedMatch.status === 'FINISHED' || recordedResults[selectedMatch.id]) && (
+              <div className="p-3 rounded-xl bg-[#171722] border border-stone-800 space-y-2">
+                <div className="text-[10px] font-black text-amber-400 uppercase tracking-wider text-center border-b border-stone-800/80 pb-1 flex items-center justify-center gap-1">
+                  <span>⚽ GOLEADORES</span>
+                </div>
+                {(() => {
+                  const matchRec = recordedResults[selectedMatch.id];
+                  const goalEvents = matchRec?.goalEvents || [];
+                  const homeGoalEvents = goalEvents.filter(ev => ev.team === 'home');
+                  const awayGoalEvents = goalEvents.filter(ev => ev.team === 'away');
+
+                  return (
+                    <div className="grid grid-cols-2 gap-4 text-xs">
+                      {/* Local Goals */}
+                      <div className="text-left space-y-1">
+                        <div className="text-[10px] font-bold text-stone-400 uppercase border-b border-stone-800 pb-0.5">
+                          {selectedMatch.homeTeam.shortName || selectedMatch.homeTeam.name}
+                        </div>
+                        {homeGoalEvents.length > 0 ? (
+                          homeGoalEvents.map((ev, idx) => (
+                            <div key={`cal-h-${idx}`} className="text-stone-200 font-medium flex items-center gap-1 text-[11px]">
+                              <span className="text-amber-400">⚽</span>
+                              <span>{ev.scorerName} {ev.minute}'</span>
+                              {ev.assistName && <span className="text-[9px] text-stone-500">({ev.assistName})</span>}
+                            </div>
+                          ))
+                        ) : (
+                          <div className="text-stone-500 italic text-[11px]">Sin goles</div>
+                        )}
+                      </div>
+
+                      {/* Visitante Goals */}
+                      <div className="text-right space-y-1">
+                        <div className="text-[10px] font-bold text-stone-400 uppercase border-b border-stone-800 pb-0.5">
+                          {selectedMatch.awayTeam.shortName || selectedMatch.awayTeam.name}
+                        </div>
+                        {awayGoalEvents.length > 0 ? (
+                          awayGoalEvents.map((ev, idx) => (
+                            <div key={`cal-a-${idx}`} className="text-stone-200 font-medium flex items-center justify-end gap-1 text-[11px]">
+                              {ev.assistName && <span className="text-[9px] text-stone-500">({ev.assistName})</span>}
+                              <span>{ev.scorerName} {ev.minute}'</span>
+                              <span className="text-amber-400">⚽</span>
+                            </div>
+                          ))
+                        ) : (
+                          <div className="text-stone-500 italic text-[11px]">Sin goles</div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
 
             {/* Details */}
             <div className="space-y-2 text-xs">

@@ -1,7 +1,7 @@
-import { ClubProfile, ScheduledMatch, TournamentRules } from '../types';
+import { ClubProfile, ScheduledMatch, TournamentRules, StandingRow } from '../types';
 import { ALL_TOURNAMENT_RULES } from '../data/clubs';
 import { generateScore } from './scheduleGenerator';
-import { getCompleteClubRoster, calculateStartingXIOvr } from './players';
+import { getCompleteClubRoster, calculateStartingXIOvr, resolveStartingXI } from './players';
 
 export interface LiguillaSeries {
   id: string;
@@ -59,16 +59,14 @@ function getClubXIOvr(clubOrRating: ClubProfile | number | undefined | null): nu
   if (!clubOrRating) return 62;
   const roster = getCompleteClubRoster(clubOrRating);
   if (roster && roster.length >= 11) {
-    return calculateStartingXIOvr(roster);
+    return calculateStartingXIOvr(resolveStartingXI(roster));
   }
   return clubOrRating.rating || 62;
 }
 
 // Score generator for liguilla games using Starting XI OVR and 80-10-10-10 rule
 function generateLiguillaScore(home: ClubProfile | number, away: ClubProfile | number, rng: () => number) {
-  const homeRating = getClubXIOvr(home);
-  const awayRating = getClubXIOvr(away);
-  return generateScore(homeRating, awayRating, rng);
+  return generateScore(home, away, rng);
 }
 
 function getLiguillaDate(regularRounds: number, liguillaStep: number, seasonYear = 2026, tournamentType = 'Apertura'): string {
@@ -114,7 +112,7 @@ export function getTotalSeasonRounds(leagueId: string): number {
 
 export function computePlayoffBracket(
   leagueId: string,
-  standings: { club: ClubProfile; points: number; gd: number; gf: number }[],
+  standings: StandingRow[] | { club: ClubProfile; points: number; gd: number; gf: number }[],
   currentRound: number,
   seasonYear: number = 2026,
   tournamentType: string = 'Apertura',
@@ -202,6 +200,8 @@ export function computePlayoffBracket(
         id: idIda,
         leagueId,
         round: rCuartosIda,
+        week: rCuartosIda,
+        competitionRound: 1,
         roundName: 'Cuartos de Final (Ida)',
         date: getLiguillaDate(totalRegularRounds, 1, seasonYear, tournamentType),
         homeTeam: p.low,
@@ -218,6 +218,8 @@ export function computePlayoffBracket(
         id: idVuelta,
         leagueId,
         round: rCuartosVuelta,
+        week: rCuartosVuelta,
+        competitionRound: 2,
         roundName: 'Cuartos de Final (Vuelta)',
         date: getLiguillaDate(totalRegularRounds, 2, seasonYear, tournamentType),
         homeTeam: p.high,
@@ -311,6 +313,8 @@ export function computePlayoffBracket(
         id: idIda,
         leagueId,
         round: rSemisIda,
+        week: rSemisIda,
+        competitionRound: is8Teams ? 3 : 1,
         roundName: 'Semifinal (Ida)',
         date: getLiguillaDate(totalRegularRounds, is8Teams ? 3 : 1, seasonYear, tournamentType),
         homeTeam: p.low,
@@ -327,6 +331,8 @@ export function computePlayoffBracket(
         id: idVuelta,
         leagueId,
         round: rSemisVuelta,
+        week: rSemisVuelta,
+        competitionRound: is8Teams ? 4 : 2,
         roundName: 'Semifinal (Vuelta)',
         date: getLiguillaDate(totalRegularRounds, is8Teams ? 4 : 2, seasonYear, tournamentType),
         homeTeam: p.high,
@@ -413,6 +419,8 @@ export function computePlayoffBracket(
     id: idFinalIda,
     leagueId,
     round: rFinalIda,
+    week: rFinalIda,
+    competitionRound: is8Teams ? 5 : 3,
     roundName: 'Gran Final (Ida)',
     date: getLiguillaDate(totalRegularRounds, is8Teams ? 5 : 3, seasonYear, tournamentType),
     homeTeam: finalLow,
@@ -429,6 +437,8 @@ export function computePlayoffBracket(
     id: idFinalVuelta,
     leagueId,
     round: rFinalVuelta,
+    week: rFinalVuelta,
+    competitionRound: is8Teams ? 6 : 4,
     roundName: 'Gran Final (Vuelta)',
     date: getLiguillaDate(totalRegularRounds, is8Teams ? 6 : 4, seasonYear, tournamentType),
     homeTeam: finalHigh,

@@ -38,7 +38,7 @@ export const RoundFinancialSummaryModal: React.FC<RoundFinancialSummaryModalProp
             </div>
             <div>
               <h3 className="text-sm font-black uppercase text-white tracking-wider flex items-center gap-1.5">
-                Balance Financiero • Jornada {summary.round}
+                Balance Financiero • Semana {summary.round}
               </h3>
               <p className="text-[11px] text-stone-400">
                 {summary.date} • {club.name} ({summary.isHomeMatch ? 'Local vs ' + summary.opponentName : 'Visitante vs ' + summary.opponentName})
@@ -54,30 +54,6 @@ export const RoundFinancialSummaryModal: React.FC<RoundFinancialSummaryModalProp
             <X className="h-5 w-5" />
           </button>
         </div>
-
-        {/* Match Result Banner (New) */}
-        {summary.matchResult && (
-          <div className="rounded-xl border border-amber-500/20 bg-amber-950/20 p-3 flex items-center justify-between animate-in slide-in-from-top-1 duration-300">
-            <div className="flex items-center gap-3">
-              <Shield className="h-4 w-4 text-amber-500" />
-              <div className="flex flex-col">
-                <span className="text-[10px] font-black text-amber-500/80 uppercase tracking-widest">Resultado del Partido</span>
-                <span className="text-[11px] text-stone-300 font-bold">vs {summary.opponentName}</span>
-              </div>
-            </div>
-            <div className="flex items-center gap-3">
-              <div className="flex flex-col items-end">
-                <span className="text-[10px] font-bold text-stone-500 uppercase tracking-tighter">Marcador Final</span>
-                <div className="text-xl font-black font-mono text-amber-400 tracking-tighter">
-                  {summary.isHomeMatch 
-                    ? `${summary.matchResult.homeScore} - ${summary.matchResult.awayScore}`
-                    : `${summary.matchResult.awayScore} - ${summary.matchResult.homeScore}`
-                  }
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* Stadium Attendance Bar (if Home Game) */}
         {summary.isHomeMatch && (

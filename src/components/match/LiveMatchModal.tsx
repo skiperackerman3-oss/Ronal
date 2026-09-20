@@ -12,7 +12,7 @@ import {
   simulateMatchMinute, 
   substitutePlayer
 } from '../../utils/matchEngine';
-import { getCompleteClubRoster } from '../../utils/players';
+import { getCompleteClubRoster, calculateStartingXIOvr } from '../../utils/players';
 import { LiveMatchTactics } from './LiveMatchTactics';
 
 interface LiveMatchModalProps {
@@ -132,10 +132,10 @@ export const LiveMatchModal: React.FC<LiveMatchModalProps> = ({
   const userBench = userTeamSide === 'home' ? matchState.homeBench : matchState.awayBench;
 
   const homeXIovr = Math.round(
-    matchState.homeLineup.reduce((sum, p) => sum + p.player.rating, 0) / Math.max(1, matchState.homeLineup.length)
+    calculateStartingXIOvr(matchState.homeLineup.map(p => p.player))
   );
   const awayXIovr = Math.round(
-    matchState.awayLineup.reduce((sum, p) => sum + p.player.rating, 0) / Math.max(1, matchState.awayLineup.length)
+    calculateStartingXIOvr(matchState.awayLineup.map(p => p.player))
   );
 
   return (
@@ -154,7 +154,9 @@ export const LiveMatchModal: React.FC<LiveMatchModalProps> = ({
           {/* Stadium & Competition Metadata */}
           <div className="text-center mb-3">
             <span className="inline-block rounded-full bg-red-900/60 border border-red-700/50 px-3 py-0.5 text-[10px] font-black uppercase text-red-300 tracking-wider">
-              {match.competitionName} • Jornada {match.round}
+              {match.competitionType === 'LIGA'
+                ? `${match.competitionName} • ${match.roundName || `Jornada ${match.competitionRound ?? match.round}`}`
+                : (match.roundName || `${match.competitionName} • Fecha ${match.competitionRound ?? match.round}`)}
             </span>
             <div className="text-[11px] text-stone-400 font-semibold mt-1">
               📍 Estadio: {match.stadium}
@@ -208,6 +210,58 @@ export const LiveMatchModal: React.FC<LiveMatchModalProps> = ({
               <div className="text-[10px] text-stone-400">{match.awayTeam.countryFlag} Visitante</div>
             </div>
           </div>
+
+          {/* Goal Scorers Breakdown Bar */}
+          {(() => {
+            const goalEvents = matchState.events.filter(ev => ev.type === 'goal');
+            const homeGoalEvents = goalEvents.filter(ev => ev.team === 'home');
+            const awayGoalEvents = goalEvents.filter(ev => ev.team === 'away');
+
+            return (
+              <div className="mt-3 pt-3 border-t border-stone-800/80 max-w-2xl mx-auto px-2">
+                <div className="text-[11px] font-black uppercase text-amber-400 tracking-wider text-center mb-1.5 flex items-center justify-center gap-1.5">
+                  <span>⚽ GOLEADORES</span>
+                </div>
+                <div className="grid grid-cols-2 gap-4 text-xs">
+                  {/* Local Goleadores */}
+                  <div className="text-left space-y-1">
+                    <div className="text-[10px] font-bold text-stone-400 uppercase border-b border-stone-800 pb-0.5 mb-1">
+                      {match.homeTeam.shortName || match.homeTeam.name}
+                    </div>
+                    {homeGoalEvents.length > 0 ? (
+                      homeGoalEvents.map((ev, idx) => (
+                        <div key={ev.id || `h-${idx}`} className="text-stone-200 font-medium flex items-center gap-1 text-[11px]">
+                          <span className="text-amber-400">⚽</span>
+                          <span>{ev.scorer?.name || 'Jugador'} {ev.minute}'</span>
+                          {ev.assist?.name && <span className="text-[10px] text-stone-500">({ev.assist.name})</span>}
+                        </div>
+                      ))
+                    ) : (
+                      <div className="text-stone-500 italic text-[11px]">Sin goles</div>
+                    )}
+                  </div>
+
+                  {/* Visitante Goleadores */}
+                  <div className="text-right space-y-1">
+                    <div className="text-[10px] font-bold text-stone-400 uppercase border-b border-stone-800 pb-0.5 mb-1">
+                      {match.awayTeam.shortName || match.awayTeam.name}
+                    </div>
+                    {awayGoalEvents.length > 0 ? (
+                      awayGoalEvents.map((ev, idx) => (
+                        <div key={ev.id || `a-${idx}`} className="text-stone-200 font-medium flex items-center justify-end gap-1 text-[11px]">
+                          {ev.assist?.name && <span className="text-[10px] text-stone-500">({ev.assist.name})</span>}
+                          <span>{ev.scorer?.name || 'Jugador'} {ev.minute}'</span>
+                          <span className="text-amber-400">⚽</span>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="text-stone-500 italic text-[11px]">Sin goles</div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Live Controls Bar */}

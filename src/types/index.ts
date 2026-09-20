@@ -111,7 +111,9 @@ export interface TournamentRules {
 export interface ScheduledMatch {
   id: string;
   leagueId: string;
-  round: number;
+  round: number; // LEGACY: Índice de compatibilidad
+  week?: number; // Semana temporal global del calendario
+  competitionRound?: number; // Jornada o fecha competitiva propia de la competición
   roundName: string;
   date: string;
   homeTeam: ClubProfile;
@@ -119,10 +121,17 @@ export interface ScheduledMatch {
   stadium: string;
   competitionType: 'LIGA' | 'COPA_NACIONAL' | 'INTERNACIONAL';
   competitionName: string;
-  status: 'SCHEDULED' | 'FINISHED' | 'LIVE';
+  status: 'SCHEDULED' | 'POSTPONED' | 'LIVE' | 'FINISHED';
   homeScore?: number;
   awayScore?: number;
   attendance?: number;
+  originalDate?: string;
+  originalRound?: number;
+  postponedReason?: string;
+  rescheduledDate?: string;
+  rescheduledRound?: number;
+  wasPostponed?: boolean;
+  isNeutral?: boolean;
 }
 
 export interface CupBracketMatch {
@@ -330,6 +339,19 @@ export interface ClubProfile {
   players?: Player[];
 }
 
+export interface StandingRow {
+  position: number;
+  club: ClubProfile;
+  played: number;
+  won: number;
+  drawn: number;
+  lost: number;
+  gf: number;
+  ga: number;
+  gd: number;
+  points: number;
+}
+
 export interface NationalFederation {
   id: string;
   name: string;
@@ -347,6 +369,21 @@ export interface NationalFederation {
 
 export type Mentality = 'defensive' | 'balanced' | 'attacking' | 'ultra_attacking';
 export type Formation = '4-4-2' | '4-3-3' | '3-5-2' | '5-3-2' | '3-4-3';
+
+export interface GoalEventRecord {
+  minute: number;
+  team: 'home' | 'away';
+  scorerId?: string;
+  scorerName: string;
+  assistId?: string;
+  assistName?: string;
+}
+
+export interface RecordedMatchResult {
+  homeScore: number;
+  awayScore: number;
+  goalEvents?: GoalEventRecord[];
+}
 
 export interface MatchEvent {
   id: string;
@@ -413,6 +450,61 @@ export interface MatchState {
   mvpPlayer?: Player;
   homeEfficiency?: number;
   awayEfficiency?: number;
+  targetHomeScore?: number;
+  targetAwayScore?: number;
+  homeGoalMinutes?: number[];
+  awayGoalMinutes?: number[];
+  rngSeed?: number;
+}
+
+export interface PlayerClubPeriodStats {
+  matchesPlayed: number;
+  goals: number;
+  assists: number;
+  yellowCards: number;
+  redCards: number;
+  ratingAvgSum: number;
+}
+
+export interface PlayerClubPeriod {
+  id: string; // `${playerId}_${seasonYear}_${tournamentType}_${clubId}_p${periodIndex}`
+  playerId: string;
+  seasonYear: number;
+  tournamentType: TournamentType;
+  clubId: string;
+  clubName: string;
+  clubShortName: string;
+  clubFlag: string;
+  leagueId: string;
+  periodIndex: number;
+  ovr: number;
+  marketValueUSD: number;
+  baselineStats?: PlayerClubPeriodStats;
+  frozenStats?: PlayerClubPeriodStats;
+  isCurrent?: boolean;
+  transferFeeUSD?: number;
+}
+
+export interface PlayerSeasonCareerRecord {
+  id: string; // `${playerId}_${seasonYear}_${tournamentType}_${clubId}` or `${playerId}_${seasonYear}_${tournamentType}_${clubId}_p${periodIndex}`
+  playerId: string;
+  seasonYear: number;
+  tournamentType: TournamentType;
+  clubId: string;
+  clubName: string;
+  clubShortName: string;
+  clubFlag: string;
+  leagueId: string;
+  ovr: number;
+  marketValueUSD: number;
+  matchesPlayed: number;
+  goals: number;
+  assists: number;
+  yellowCards: number;
+  redCards: number;
+  ratingAvgSum: number;
+  periodIndex?: number;
+  transferFeeUSD?: number;
 }
 
 export interface GameState {

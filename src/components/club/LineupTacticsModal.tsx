@@ -14,7 +14,7 @@ import {
   ChevronDown
 } from 'lucide-react';
 import { Player, ClubProfile } from '../../types';
-import { autoAssignTacticalStarters, calculateDynamicClubRating } from '../../utils/players';
+import { autoAssignTacticalStarters, calculateDynamicClubRating, calculateStartingXIOvr } from '../../utils/players';
 
 interface LineupTacticsModalProps {
   club: ClubProfile;
@@ -61,7 +61,7 @@ export const LineupTacticsModal: React.FC<LineupTacticsModalProps> = ({
 
   const avgStartersRating = useMemo(() => {
     if (starters.length === 0) return 0;
-    return Math.round(starters.reduce((sum, p) => sum + p.rating, 0) / starters.length);
+    return Math.round(calculateStartingXIOvr(starters));
   }, [starters]);
 
   const dynamicClubRating = useMemo(() => {

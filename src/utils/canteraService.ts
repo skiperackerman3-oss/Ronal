@@ -1,6 +1,7 @@
 import { ClubProfile, Player } from '../types';
 import { getItemForCurrentSave, setItemForCurrentSave } from './saveManager';
 import { FIRST_NAMES, LAST_NAMES, NATIONALITY_FLAG_MAP, getCompleteClubRoster, saveClubRoster, calculatePlayerFinance } from './players';
+import { recordPlayerClubTransfer } from './playerCareerEngine';
 import { getClubFacilityData } from './clubService';
 
 export type YouthFocus = 'balanced' | 'physical' | 'technique' | 'tactical' | 'shooting';
@@ -225,6 +226,15 @@ export function promoteYouthProspect(club: ClubProfile, prospectId: string): { s
   // Add to roster
   const updatedRoster = [...currentRoster, newPlayer];
   saveClubRoster(club.id, updatedRoster);
+
+  // Register career period
+  recordPlayerClubTransfer({
+    player: newPlayer,
+    fromClub: undefined,
+    toClub: club,
+    seasonYear: 2026,
+    tournamentType: 'Apertura',
+  });
 
   // Remove from youth academy
   const updatedAcademy = academy.filter(p => p.id !== prospectId);

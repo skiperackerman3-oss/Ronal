@@ -1,6 +1,26 @@
 import { Player, ClubProfile, MatchState } from '../types';
 import { getCompleteClubRoster } from './players';
-import { getItemForCurrentSave, setItemForCurrentSave } from './saveManager';
+import { getItemForCurrentSave, setItemForCurrentSave, removeItemForCurrentSave } from './saveManager';
+
+export type CompetitionType = 'LIGA' | 'COPA_NACIONAL' | 'INTERNACIONAL';
+
+export const STATS_KEYS: Record<CompetitionType, string> = {
+  LIGA: 'stats_LIGA',
+  COPA_NACIONAL: 'stats_COPA_NACIONAL',
+  INTERNACIONAL: 'stats_INTERNACIONAL',
+};
+
+export interface CompetitionStats {
+  matchesPlayed: number;
+  goals: number;
+  assists: number;
+  yellowCards: number;
+  redCards: number;
+  ratingAvgSum: number;
+  isSuspended?: boolean;
+  suspensionReason?: string;
+  suspensionMatchesRemaining?: number;
+}
 
 export interface PlayerStatsRecord {
   playerId: string;
@@ -11,6 +31,13 @@ export interface PlayerStatsRecord {
   leagueId: string;
   position: 'POR' | 'DEF' | 'MED' | 'DEL';
   rating: number;
+
+  competitions: {
+    LIGA: CompetitionStats;
+    COPA_NACIONAL: CompetitionStats;
+    INTERNACIONAL: CompetitionStats;
+  };
+
   goals: number;
   assists: number;
   yellowCards: number;
@@ -29,50 +56,337 @@ export interface LeagueStatsMap {
   [playerId: string]: PlayerStatsRecord;
 }
 
-const STORAGE_KEY = 'player_league_stats';
-
-export function getStoredPlayerStats(): LeagueStatsMap {
-  try {
-    const raw = getItemForCurrentSave(STORAGE_KEY);
-    if (raw) {
-      return JSON.parse(raw);
-    }
-  } catch {}
-  return {};
+export interface CompetitionStatsBucket {
+  processedMatchIds: string[];
+  statsMap: LeagueStatsMap;
 }
 
-export function saveStoredPlayerStats(stats: LeagueStatsMap) {
+const LEGACY_STORAGE_KEY = 'player_league_stats';
+
+export function createEmptyCompetitionStats(): CompetitionStats {
+  return {
+    matchesPlayed: 0,
+    goals: 0,
+    assists: 0,
+    yellowCards: 0,
+    redCards: 0,
+    ratingAvgSum: 0,
+    isSuspended: false,
+    suspensionReason: undefined,
+    suspensionMatchesRemaining: 0,
+  };
+}
+
+export function createEmptyCompetitions() {
+  return {
+    LIGA: createEmptyCompetitionStats(),
+    COPA_NACIONAL: createEmptyCompetitionStats(),
+    INTERNACIONAL: createEmptyCompetitionStats(),
+  };
+}
+
+/**
+ * Migrate legacy player_league_stats data into the 3 new canonical buckets.
+ * Executes once and removes player_league_stats forever.
+ */
+export function migrateLegacyPlayerStatsIfNeeded(): void {
   try {
-    const trimmed: LeagueStatsMap = {};
-    Object.keys(stats).forEach(key => {
-      const rec = stats[key];
-      if (
-        (rec.goals && rec.goals > 0) ||
-        (rec.assists && rec.assists > 0) ||
-        (rec.yellowCards && rec.yellowCards > 0) ||
-        (rec.redCards && rec.redCards > 0) ||
-        (rec.matchesPlayed && rec.matchesPlayed > 0) ||
-        rec.isSuspended ||
-        rec.isInjured
-      ) {
-        trimmed[key] = rec;
+    const rawLegacy = getItemForCurrentSave(LEGACY_STORAGE_KEY);
+    if (!rawLegacy) return;
+
+    const legacyData: Record<string, any> = JSON.parse(rawLegacy);
+    const legacyProcessedIdsRaw = getItemForCurrentSave('processed_suspension_match_ids');
+    const legacyProcessedIds: string[] = legacyProcessedIdsRaw ? JSON.parse(legacyProcessedIdsRaw) : [];
+
+    const bucketLIGA: CompetitionStatsBucket = { processedMatchIds: [...legacyProcessedIds], statsMap: {} };
+    const bucketCOPA: CompetitionStatsBucket = { processedMatchIds: [...legacyProcessedIds], statsMap: {} };
+    const bucketINT: CompetitionStatsBucket = { processedMatchIds: [...legacyProcessedIds], statsMap: {} };
+
+    Object.keys(legacyData).forEach(pId => {
+      const rec = legacyData[pId];
+      if (!rec) return;
+
+      const baseInfo = {
+        playerId: rec.playerId || pId,
+        playerName: rec.playerName || 'Jugador',
+        clubId: rec.clubId || '',
+        clubName: rec.clubName || '',
+        clubFlag: rec.clubFlag || '',
+        leagueId: rec.leagueId || '',
+        position: rec.position || 'MED',
+        rating: rec.rating || 65,
+        isInjured: !!rec.isInjured,
+        injuryName: rec.injuryName,
+        injuryWeeksRemaining: rec.injuryWeeksRemaining || 0,
+      };
+
+      // 1. LIGA
+      const compL = rec.competitions?.LIGA || {
+        matchesPlayed: rec.matchesPlayed || 0,
+        goals: rec.goals || 0,
+        assists: rec.assists || 0,
+        yellowCards: rec.yellowCards || 0,
+        redCards: rec.redCards || 0,
+        ratingAvgSum: rec.ratingAvgSum || 0,
+        isSuspended: rec.isSuspended || false,
+        suspensionReason: rec.suspensionReason,
+        suspensionMatchesRemaining: rec.suspensionRoundsRemaining || 0,
+      };
+
+      bucketLIGA.statsMap[pId] = {
+        ...baseInfo,
+        competitions: createEmptyCompetitions(),
+        goals: compL.goals || 0,
+        assists: compL.assists || 0,
+        yellowCards: compL.yellowCards || 0,
+        redCards: compL.redCards || 0,
+        matchesPlayed: compL.matchesPlayed || 0,
+        ratingAvgSum: compL.ratingAvgSum || 0,
+        isSuspended: !!compL.isSuspended,
+        suspensionReason: compL.suspensionReason,
+        suspensionRoundsRemaining: compL.suspensionMatchesRemaining || 0,
+      };
+      bucketLIGA.statsMap[pId].competitions.LIGA = { ...compL };
+
+      // 2. COPA NACIONAL
+      if (rec.competitions?.COPA_NACIONAL) {
+        const compC = rec.competitions.COPA_NACIONAL;
+        bucketCOPA.statsMap[pId] = {
+          ...baseInfo,
+          competitions: createEmptyCompetitions(),
+          goals: compC.goals || 0,
+          assists: compC.assists || 0,
+          yellowCards: compC.yellowCards || 0,
+          redCards: compC.redCards || 0,
+          matchesPlayed: compC.matchesPlayed || 0,
+          ratingAvgSum: compC.ratingAvgSum || 0,
+          isSuspended: !!compC.isSuspended,
+          suspensionReason: compC.suspensionReason,
+          suspensionRoundsRemaining: compC.suspensionMatchesRemaining || 0,
+        };
+        bucketCOPA.statsMap[pId].competitions.COPA_NACIONAL = { ...compC };
+      }
+
+      // 3. INTERNACIONAL
+      if (rec.competitions?.INTERNACIONAL) {
+        const compI = rec.competitions.INTERNACIONAL;
+        bucketINT.statsMap[pId] = {
+          ...baseInfo,
+          competitions: createEmptyCompetitions(),
+          goals: compI.goals || 0,
+          assists: compI.assists || 0,
+          yellowCards: compI.yellowCards || 0,
+          redCards: compI.redCards || 0,
+          matchesPlayed: compI.matchesPlayed || 0,
+          ratingAvgSum: compI.ratingAvgSum || 0,
+          isSuspended: !!compI.isSuspended,
+          suspensionReason: compI.suspensionReason,
+          suspensionRoundsRemaining: compI.suspensionMatchesRemaining || 0,
+        };
+        bucketINT.statsMap[pId].competitions.INTERNACIONAL = { ...compI };
       }
     });
-    setItemForCurrentSave(STORAGE_KEY, JSON.stringify(trimmed));
-  } catch {}
+
+    saveCompetitionStatsBucket('LIGA', bucketLIGA);
+    saveCompetitionStatsBucket('COPA_NACIONAL', bucketCOPA);
+    saveCompetitionStatsBucket('INTERNACIONAL', bucketINT);
+
+    removeItemForCurrentSave(LEGACY_STORAGE_KEY);
+    removeItemForCurrentSave('processed_suspension_match_ids');
+  } catch (err) {
+    console.error('Error migrating legacy player stats:', err);
+  }
 }
 
+/**
+ * Reads a single bucket (LIGA, COPA_NACIONAL, or INTERNACIONAL) from save storage.
+ */
+export function getCompetitionStatsBucket(compType: CompetitionType): CompetitionStatsBucket {
+  migrateLegacyPlayerStatsIfNeeded();
+  try {
+    const raw = getItemForCurrentSave(STATS_KEYS[compType]);
+    if (raw) {
+      const parsed: CompetitionStatsBucket = JSON.parse(raw);
+      if (!parsed.processedMatchIds) parsed.processedMatchIds = [];
+      if (!parsed.statsMap) parsed.statsMap = {};
+      return parsed;
+    }
+  } catch {}
+  return { processedMatchIds: [], statsMap: {} };
+}
+
+/**
+ * Saves a single bucket to save storage.
+ */
+export function saveCompetitionStatsBucket(compType: CompetitionType, bucket: CompetitionStatsBucket): void {
+  try {
+    // Keep last 300 match IDs
+    if (bucket.processedMatchIds.length > 300) {
+      bucket.processedMatchIds = bucket.processedMatchIds.slice(-300);
+    }
+    setItemForCurrentSave(STATS_KEYS[compType], JSON.stringify(bucket));
+  } catch (err) {
+    console.error(`Error saving stats bucket ${compType}:`, err);
+  }
+}
+
+/**
+ * Returns player stats for a specific competition.
+ */
+export function getStoredPlayerStats(compType: CompetitionType = 'LIGA'): LeagueStatsMap {
+  const bucket = getCompetitionStatsBucket(compType);
+  return bucket.statsMap;
+}
+
+/**
+ * Returns player stats combined across all 3 competition buckets.
+ * Useful for player profile cards displaying overall totals and breakdown.
+ */
+export function getCombinedPlayerStats(): LeagueStatsMap {
+  const bucketLIGA = getCompetitionStatsBucket('LIGA').statsMap;
+  const bucketCOPA = getCompetitionStatsBucket('COPA_NACIONAL').statsMap;
+  const bucketINT = getCompetitionStatsBucket('INTERNACIONAL').statsMap;
+
+  const combined: LeagueStatsMap = {};
+  const allPlayerIds = new Set([
+    ...Object.keys(bucketLIGA),
+    ...Object.keys(bucketCOPA),
+    ...Object.keys(bucketINT),
+  ]);
+
+  allPlayerIds.forEach(pId => {
+    const pL = bucketLIGA[pId];
+    const pC = bucketCOPA[pId];
+    const pI = bucketINT[pId];
+
+    const base = pL || pC || pI;
+    if (!base) return;
+
+    const compL = pL ? pL.competitions?.LIGA || pL : createEmptyCompetitionStats();
+    const compC = pC ? pC.competitions?.COPA_NACIONAL || pC : createEmptyCompetitionStats();
+    const compI = pI ? pI.competitions?.INTERNACIONAL || pI : createEmptyCompetitionStats();
+
+    const isSuspended = !!(
+      (pL && pL.isSuspended) ||
+      (pC && pC.isSuspended) ||
+      (pI && pI.isSuspended)
+    );
+
+    const isInjured = !!(
+      (pL && pL.isInjured) ||
+      (pC && pC.isInjured) ||
+      (pI && pI.isInjured)
+    );
+
+    combined[pId] = {
+      playerId: base.playerId,
+      playerName: base.playerName,
+      clubId: base.clubId,
+      clubName: base.clubName,
+      clubFlag: base.clubFlag,
+      leagueId: base.leagueId,
+      position: base.position,
+      rating: base.rating,
+
+      competitions: {
+        LIGA: {
+          matchesPlayed: compL.matchesPlayed || 0,
+          goals: compL.goals || 0,
+          assists: compL.assists || 0,
+          yellowCards: compL.yellowCards || 0,
+          redCards: compL.redCards || 0,
+          ratingAvgSum: compL.ratingAvgSum || 0,
+          isSuspended: !!pL?.isSuspended,
+          suspensionReason: pL?.suspensionReason,
+          suspensionMatchesRemaining: pL?.suspensionRoundsRemaining || 0,
+        },
+        COPA_NACIONAL: {
+          matchesPlayed: compC.matchesPlayed || 0,
+          goals: compC.goals || 0,
+          assists: compC.assists || 0,
+          yellowCards: compC.yellowCards || 0,
+          redCards: compC.redCards || 0,
+          ratingAvgSum: compC.ratingAvgSum || 0,
+          isSuspended: !!pC?.isSuspended,
+          suspensionReason: pC?.suspensionReason,
+          suspensionMatchesRemaining: pC?.suspensionRoundsRemaining || 0,
+        },
+        INTERNACIONAL: {
+          matchesPlayed: compI.matchesPlayed || 0,
+          goals: compI.goals || 0,
+          assists: compI.assists || 0,
+          yellowCards: compI.yellowCards || 0,
+          redCards: compI.redCards || 0,
+          ratingAvgSum: compI.ratingAvgSum || 0,
+          isSuspended: !!pI?.isSuspended,
+          suspensionReason: pI?.suspensionReason,
+          suspensionMatchesRemaining: pI?.suspensionRoundsRemaining || 0,
+        },
+      },
+
+      goals: (compL.goals || 0) + (compC.goals || 0) + (compI.goals || 0),
+      assists: (compL.assists || 0) + (compC.assists || 0) + (compI.assists || 0),
+      yellowCards: (compL.yellowCards || 0) + (compC.yellowCards || 0) + (compI.yellowCards || 0),
+      redCards: (compL.redCards || 0) + (compC.redCards || 0) + (compI.redCards || 0),
+      matchesPlayed: (compL.matchesPlayed || 0) + (compC.matchesPlayed || 0) + (compI.matchesPlayed || 0),
+      ratingAvgSum: (compL.ratingAvgSum || 0) + (compC.ratingAvgSum || 0) + (compI.ratingAvgSum || 0),
+
+      isSuspended,
+      suspensionReason: (pL?.isSuspended ? pL.suspensionReason : pC?.isSuspended ? pC.suspensionReason : pI?.suspensionReason),
+      suspensionRoundsRemaining: Math.max(pL?.suspensionRoundsRemaining || 0, pC?.suspensionRoundsRemaining || 0, pI?.suspensionRoundsRemaining || 0),
+
+      isInjured,
+      injuryName: base.injuryName,
+      injuryWeeksRemaining: base.injuryWeeksRemaining || 0,
+    };
+  });
+
+  return combined;
+}
+
+/**
+ * Checks if a player is suspended strictly in the specified competition.
+ */
+export function isPlayerSuspendedForCompetition(
+  playerId: string,
+  compType: CompetitionType,
+  statsMap?: LeagueStatsMap
+): boolean {
+  const map = statsMap || getStoredPlayerStats(compType);
+  const rec = map[playerId] || Object.values(map).find(r => r.playerId === playerId && r.isSuspended);
+  if (!rec) return false;
+  return !!(rec.isSuspended && (rec.suspensionRoundsRemaining || 0) > 0);
+}
+
+/**
+ * Canonical entry point to record match statistics.
+ * GUARANTEED IDEMPOTENT: If matchState.match.id is already in processedMatchIds
+ * for the target competition, it exits instantly without modifying statistics.
+ */
 export function recordMatchStats(
   matchState: MatchState,
   allClubs: ClubProfile[]
 ): LeagueStatsMap {
-  const statsMap = getStoredPlayerStats();
+  const rawCompType = matchState.match.competitionType;
+  const compType: CompetitionType =
+    rawCompType === 'COPA_NACIONAL' || rawCompType === 'INTERNACIONAL' ? rawCompType : 'LIGA';
+
+  const bucket = getCompetitionStatsBucket(compType);
+  const matchId = matchState.match.id;
+
+  // STRICT IDEMPOTENCY GUARD
+  if (bucket.processedMatchIds.includes(matchId)) {
+    return bucket.statsMap;
+  }
+
+  bucket.processedMatchIds.push(matchId);
+  const statsMap = bucket.statsMap;
+  const newlySuspendedPlayerIds = new Set<string>();
 
   const processTeam = (
     lineup: MatchState['homeLineup'],
     bench: MatchState['homeBench'] | undefined,
-    club: ClubProfile | undefined,
-    isHome: boolean
+    club: ClubProfile | undefined
   ) => {
     if (!club) return;
     const teamPlayers = [...(lineup || []), ...(bench || [])];
@@ -80,148 +394,242 @@ export function recordMatchStats(
     teamPlayers.forEach(pState => {
       if (!pState || !pState.player) return;
       const p = pState.player;
-      if (!statsMap[p.id]) {
-        statsMap[p.id] = {
-          playerId: p.id,
-          playerName: p.name,
-          clubId: club.id,
-          clubName: club.name,
-          clubFlag: club.countryFlag,
-          leagueId: club.leagueId,
-          position: p.position,
-          rating: p.rating,
-          goals: 0,
-          assists: 0,
-          yellowCards: 0,
-          redCards: 0,
-          matchesPlayed: 0,
-          ratingAvgSum: 0,
-          isSuspended: false,
-          suspensionRoundsRemaining: 0,
-          isInjured: false,
-          injuryWeeksRemaining: 0
-        };
+      const pKey = `${p.id}_${club.id}`;
+
+      if (!statsMap[pKey]) {
+        // Fallback for legacy single-key records if matching player and club
+        if (statsMap[p.id] && statsMap[p.id].clubId === club.id) {
+          statsMap[pKey] = statsMap[p.id];
+          delete statsMap[p.id];
+        } else {
+          statsMap[pKey] = {
+            playerId: p.id,
+            playerName: p.name,
+            clubId: club.id,
+            clubName: club.name,
+            clubFlag: club.countryFlag,
+            leagueId: club.leagueId,
+            position: p.position,
+            rating: p.rating,
+            competitions: createEmptyCompetitions(),
+            goals: 0,
+            assists: 0,
+            yellowCards: 0,
+            redCards: 0,
+            matchesPlayed: 0,
+            ratingAvgSum: 0,
+            isSuspended: false,
+            suspensionRoundsRemaining: 0,
+            isInjured: false,
+            injuryWeeksRemaining: 0,
+          };
+        }
       }
 
-      const record = statsMap[p.id];
+      const rec = statsMap[pKey];
+      const compStats = rec.competitions[compType] || createEmptyCompetitionStats();
 
-      // Update played match
+      // Update played matches & rating
       if (!pState.isSubbedOut || pState.goals > 0 || pState.yellowCard) {
-        record.matchesPlayed += 1;
-        record.ratingAvgSum += pState.ratingMatch;
+        rec.matchesPlayed += 1;
+        rec.ratingAvgSum += pState.ratingMatch;
+        compStats.matchesPlayed += 1;
+        compStats.ratingAvgSum += pState.ratingMatch;
       }
 
       // Add goals & assists
-      record.goals += pState.goals;
-      record.assists += pState.assists;
+      rec.goals += pState.goals;
+      rec.assists += pState.assists;
+      compStats.goals += pState.goals;
+      compStats.assists += pState.assists;
 
       // Cards & Suspensions
       if (pState.yellowCard) {
-        record.yellowCards += 1;
-        if (record.yellowCards % 3 === 0) { // 3 yellow cards = 1 match suspension
-          record.isSuspended = true;
-          record.suspensionReason = 'Acumulación de 3 tarjetas amarillas';
-          record.suspensionRoundsRemaining = 1;
+        rec.yellowCards += 1;
+        compStats.yellowCards += 1;
+
+        if (rec.yellowCards % 3 === 0) {
+          rec.isSuspended = true;
+          rec.suspensionReason = `Acumulación de 3 tarjetas amarillas en ${compType}`;
+          rec.suspensionRoundsRemaining = 1;
+          compStats.isSuspended = true;
+          compStats.suspensionReason = rec.suspensionReason;
+          compStats.suspensionMatchesRemaining = 1;
+          newlySuspendedPlayerIds.add(p.id);
         }
       }
 
       if (pState.redCard) {
-        record.redCards += 1;
-        record.isSuspended = true;
-        record.suspensionReason = 'Tarjeta roja en partido previo';
-        record.suspensionRoundsRemaining = 2; // 2 matches suspension
+        rec.redCards += 1;
+        compStats.redCards += 1;
+        rec.isSuspended = true;
+        rec.suspensionReason = `Tarjeta roja en ${compType}`;
+        rec.suspensionRoundsRemaining = 2;
+        compStats.isSuspended = true;
+        compStats.suspensionReason = rec.suspensionReason;
+        compStats.suspensionMatchesRemaining = 2;
+        newlySuspendedPlayerIds.add(p.id);
       }
 
-      // Injuries
       if (pState.injured) {
-        record.isInjured = true;
-        record.injuryName = 'Lesión muscular en partido';
-        record.injuryWeeksRemaining = Math.floor(Math.random() * 3) + 1; // 1 to 3 weeks
+        rec.isInjured = true;
+        rec.injuryName = 'Lesión muscular en partido';
+        rec.injuryWeeksRemaining = Math.floor(Math.random() * 3) + 1;
+      }
+
+      rec.competitions[compType] = compStats;
+    });
+  };
+
+  processTeam(matchState.homeLineup, matchState.homeBench, matchState.match.homeTeam);
+  processTeam(matchState.awayLineup, matchState.awayBench, matchState.match.awayTeam);
+
+  // Decrement suspensions in this competition for non-newly suspended players
+  const decrementTeamSuspensions = (club: ClubProfile | undefined) => {
+    if (!club) return;
+    const roster = getCompleteClubRoster(club);
+    roster.forEach(player => {
+      const pKey = `${player.id}_${club.id}`;
+      const rec = statsMap[pKey] || statsMap[player.id];
+      if (!rec) return;
+
+      if (rec.isSuspended && (rec.suspensionRoundsRemaining || 0) > 0) {
+        if (!newlySuspendedPlayerIds.has(player.id)) {
+          rec.suspensionRoundsRemaining = (rec.suspensionRoundsRemaining || 1) - 1;
+          if (rec.suspensionRoundsRemaining <= 0) {
+            rec.isSuspended = false;
+            rec.suspensionReason = undefined;
+            rec.suspensionRoundsRemaining = 0;
+          }
+        }
+      }
+
+      if (rec.isInjured && (rec.injuryWeeksRemaining || 0) > 0) {
+        rec.injuryWeeksRemaining = (rec.injuryWeeksRemaining || 1) - 1;
+        if (rec.injuryWeeksRemaining <= 0) {
+          rec.isInjured = false;
+          rec.injuryName = undefined;
+          rec.injuryWeeksRemaining = 0;
+        }
       }
     });
   };
 
-  processTeam(matchState.homeLineup, matchState.homeBench, matchState.match.homeTeam, true);
-  processTeam(matchState.awayLineup, matchState.awayBench, matchState.match.awayTeam, false);
+  decrementTeamSuspensions(matchState.match.homeTeam);
+  decrementTeamSuspensions(matchState.match.awayTeam);
 
-  saveStoredPlayerStats(statsMap);
+  saveCompetitionStatsBucket(compType, bucket);
   return statsMap;
 }
 
-export function decrementSuspensionsAndInjuries(leagueId?: string) {
-  const statsMap = getStoredPlayerStats();
-  let changed = false;
+/**
+ * Returns top scorers for a competition.
+ */
+export function getTopScorers(
+  compType: CompetitionType = 'LIGA',
+  leagueOrClubFilter?: string | string[],
+  limit: number = 10
+): PlayerStatsRecord[] {
+  const statsMap = getStoredPlayerStats(compType);
+  let list = Object.values(statsMap);
 
-  Object.values(statsMap).forEach(rec => {
-    if (leagueId && rec.leagueId !== leagueId) return;
-
-    if (rec.isSuspended && rec.suspensionRoundsRemaining && rec.suspensionRoundsRemaining > 0) {
-      rec.suspensionRoundsRemaining -= 1;
-      if (rec.suspensionRoundsRemaining <= 0) {
-        rec.isSuspended = false;
-        rec.suspensionReason = undefined;
-      }
-      changed = true;
+  if (leagueOrClubFilter) {
+    if (Array.isArray(leagueOrClubFilter)) {
+      list = list.filter(p => leagueOrClubFilter.includes(p.clubId) || leagueOrClubFilter.includes(p.leagueId));
+    } else {
+      list = list.filter(p => p.leagueId === leagueOrClubFilter || p.clubId === leagueOrClubFilter);
     }
-
-    if (rec.isInjured && rec.injuryWeeksRemaining && rec.injuryWeeksRemaining > 0) {
-      rec.injuryWeeksRemaining -= 1;
-      if (rec.injuryWeeksRemaining <= 0) {
-        rec.isInjured = false;
-        rec.injuryName = undefined;
-      }
-      changed = true;
-    }
-  });
-
-  if (changed) {
-    saveStoredPlayerStats(statsMap);
   }
+
+  return list
+    .filter(p => p.goals > 0)
+    .sort((a, b) => b.goals - a.goals || b.rating - a.rating)
+    .slice(0, limit);
 }
 
-export function resetStoredPlayerStats() {
-  saveStoredPlayerStats({});
+/**
+ * Returns top assists for a competition.
+ */
+export function getTopAssists(
+  compType: CompetitionType = 'LIGA',
+  leagueOrClubFilter?: string | string[],
+  limit: number = 10
+): PlayerStatsRecord[] {
+  const statsMap = getStoredPlayerStats(compType);
+  let list = Object.values(statsMap);
+
+  if (leagueOrClubFilter) {
+    if (Array.isArray(leagueOrClubFilter)) {
+      list = list.filter(p => leagueOrClubFilter.includes(p.clubId) || leagueOrClubFilter.includes(p.leagueId));
+    } else {
+      list = list.filter(p => p.leagueId === leagueOrClubFilter || p.clubId === leagueOrClubFilter);
+    }
+  }
+
+  return list
+    .filter(p => p.assists > 0)
+    .sort((a, b) => b.assists - a.assists || b.rating - a.rating)
+    .slice(0, limit);
 }
 
-// Generate roster stats entries for all teams in a league
+/**
+ * Ensures seeded roster entries exist for all clubs in a league in stats_LIGA.
+ */
 export function ensureSeededLeaguePlayerStats(leagueId: string, leagueClubs: ClubProfile[]): PlayerStatsRecord[] {
-  const statsMap = getStoredPlayerStats();
+  const bucket = getCompetitionStatsBucket('LIGA');
+  const statsMap = bucket.statsMap;
   const result: PlayerStatsRecord[] = [];
 
-  // Make sure every club player in this league has a stats entry initialized
   leagueClubs.forEach(club => {
     if (!club) return;
     const roster = getCompleteClubRoster(club);
     if (!roster) return;
-    
+
     roster.forEach(p => {
       if (!p || !p.id) return;
-      let rec = statsMap[p.id];
-      if (!rec) {
-        rec = {
-          playerId: p.id,
-          playerName: p.name,
-          clubId: club.id,
-          clubName: club.name,
-          clubFlag: club.countryFlag,
-          leagueId,
-          position: p.position,
-          rating: p.rating,
-          goals: 0,
-          assists: 0,
-          yellowCards: 0,
-          redCards: 0,
-          matchesPlayed: 0,
-          ratingAvgSum: 0,
-          isSuspended: false,
-          isInjured: false
-        };
+      const pKey = `${p.id}_${club.id}`;
+      if (!statsMap[pKey]) {
+        if (statsMap[p.id] && statsMap[p.id].clubId === club.id) {
+          statsMap[pKey] = statsMap[p.id];
+          delete statsMap[p.id];
+        } else {
+          statsMap[pKey] = {
+            playerId: p.id,
+            playerName: p.name,
+            clubId: club.id,
+            clubName: club.name,
+            clubFlag: club.countryFlag,
+            leagueId,
+            position: p.position,
+            rating: p.rating,
+            competitions: createEmptyCompetitions(),
+            goals: 0,
+            assists: 0,
+            yellowCards: 0,
+            redCards: 0,
+            matchesPlayed: 0,
+            ratingAvgSum: 0,
+            isSuspended: false,
+            isInjured: false,
+          };
+        }
       }
-      result.push(rec);
+      result.push(statsMap[pKey]);
     });
   });
 
-  saveStoredPlayerStats(statsMap);
-
+  saveCompetitionStatsBucket('LIGA', bucket);
   return result;
 }
+
+/**
+ * Resets stored player stats for all 3 buckets.
+ */
+export function resetStoredPlayerStats(): void {
+  saveCompetitionStatsBucket('LIGA', { processedMatchIds: [], statsMap: {} });
+  saveCompetitionStatsBucket('COPA_NACIONAL', { processedMatchIds: [], statsMap: {} });
+  saveCompetitionStatsBucket('INTERNACIONAL', { processedMatchIds: [], statsMap: {} });
+  removeItemForCurrentSave(LEGACY_STORAGE_KEY);
+  removeItemForCurrentSave('processed_suspension_match_ids');
+}
+

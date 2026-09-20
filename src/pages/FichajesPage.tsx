@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useNavigation } from '../context/NavigationContext';
 import { ClubClickable } from '../components/common/ClubClickable';
+import { PlayerProfileModal } from '../components/common/PlayerProfileModal';
 import { ALL_CLUBS, LEAGUES } from '../data/clubs';
 import { getPlayerAgent } from '../utils/agents';
 import { formatMoneyAmount } from '../utils/clubService';
@@ -42,10 +43,12 @@ import {
   WageExpectationResult
 } from '../services/transferMarketLogic';
 import { getCompleteClubRoster, saveClubRoster } from '../utils/players';
+import { creditClubTreasury } from '../services/treasuryService';
+import { recordPlayerClubTransfer } from '../utils/playerCareerEngine';
 import { Player } from '../types';
 
 export const FichajesPage: React.FC = () => {
-  const { selectedClub, openModule, deductFromTreasury } = useNavigation();
+  const { selectedClub, setSelectedClub, openModule, deductFromTreasury, seasonYear, tournamentType } = useNavigation();
 
   // Active Tab
   const [activeTab, setActiveTab] = useState<'market' | 'negotiations' | 'scouting' | 'contracts'>('market');
@@ -287,7 +290,32 @@ export const FichajesPage: React.FC = () => {
         if (amt >= 1000) return `$${Math.round(amt / 1000)}k`;
         return `$${amt}`;
       };
+
+      // If purchased from a CPU club, retrieve source player, remove from seller roster and credit seller treasury
+      let originalPlayer: Player | undefined;
+      if (negotiationPlayer.clubId) {
+        const formerClub = ALL_CLUBS.find(c => c.id === negotiationPlayer.clubId);
+        if (formerClub) {
+          const formerRoster = getCompleteClubRoster(formerClub);
+          originalPlayer = formerRoster.find(p => p.id === negotiationPlayer.id);
+          const updatedFormerRoster = formerRoster.filter(p => p.id !== negotiationPlayer.id);
+          saveClubRoster(negotiationPlayer.clubId, updatedFormerRoster);
+        }
+
+        // Credit CPU selling club treasury with agreed transfer fee
+        if (negotiationPlayer.transferStatus !== 'free_agent' && bidAmt > 0) {
+          creditClubTreasury({
+            clubId: negotiationPlayer.clubId,
+            amountUSD: bidAmt,
+            description: `Venta de ${negotiationPlayer.name} al ${selectedClub.name}`,
+            category: 'Traspaso'
+          });
+        }
+      }
+
+      const sourcePlayer = originalPlayer || negotiationPlayer;
       const newPlayerObj: Player = {
+        ...sourcePlayer,
         id: negotiationPlayer.id,
         name: negotiationPlayer.name,
         position: negotiationPlayer.position,
@@ -299,25 +327,34 @@ export const FichajesPage: React.FC = () => {
         valueFormatted: formatPrice(negotiationPlayer.marketValueUSD),
         wageFormatted: `${formatPrice(offerWage)} / mes`,
         agent: negotiationPlayer.agent,
-        releaseClauseUSD: releaseClause
+        releaseClauseUSD: releaseClause,
+        releaseClauseFormatted: releaseClause ? (releaseClause >= 1000000 ? `$${(releaseClause / 1000000).toFixed(2)}M` : `$${Math.round(releaseClause / 1000)}k`) : undefined
       };
 
       // 2. Add to user club roster and save
       const updatedMyRoster = [...myRoster, newPlayerObj];
       saveClubRoster(selectedClub.id, updatedMyRoster);
+      setSelectedClub({
+        ...selectedClub,
+        players: updatedMyRoster
+      });
 
-      // 3. Remove from former club roster / free agents pool
+      // Register transfer career period
+      const formerClubObj = negotiationPlayer.clubId ? ALL_CLUBS.find(c => c.id === negotiationPlayer.clubId) : undefined;
+      recordPlayerClubTransfer({
+        player: newPlayerObj,
+        fromClub: formerClubObj || (negotiationPlayer.clubId ? { id: negotiationPlayer.clubId, name: negotiationPlayer.clubName || 'Club' } : undefined),
+        toClub: selectedClub,
+        seasonYear: seasonYear || 2026,
+        tournamentType: tournamentType || 'Apertura',
+        transferFeeUSD: bidAmt,
+      });
+
+      // 3. Remove from free agents pool if applicable
       if (negotiationPlayer.transferStatus === 'free_agent') {
         const currentFreeAgents = getOrCreateFreeAgentsPool();
         const updatedFreeAgents = currentFreeAgents.filter(p => p.id !== negotiationPlayer.id);
         saveFreeAgentsPool(updatedFreeAgents);
-      } else if (negotiationPlayer.clubId) {
-        const formerClub = ALL_CLUBS.find(c => c.id === negotiationPlayer.clubId);
-        if (formerClub) {
-          const formerRoster = getCompleteClubRoster(formerClub);
-          const updatedFormerRoster = formerRoster.filter(p => p.id !== negotiationPlayer.id);
-          saveClubRoster(negotiationPlayer.clubId, updatedFormerRoster);
-        }
       }
 
       // 4. Update local market pool state so they disappear
@@ -1074,142 +1111,11 @@ export const FichajesPage: React.FC = () => {
 
       {/* MODAL: ANÁLISIS DETALLADO TRANSFERMARKT */}
       {selectedPlayer && (
-        <div
-          id="modal-player-details"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in"
-        >
-          <div className="w-full max-w-lg rounded-2xl border border-stone-800 bg-[#14141f] p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-stone-800 pb-3">
-              <div className="flex items-center gap-3">
-                <span className="text-3xl">{selectedPlayer.flag}</span>
-                <div>
-                  <h3 className="text-lg font-black text-white">{selectedPlayer.name}</h3>
-                  <p className="text-xs text-stone-400">
-                    {selectedPlayer.position} • {selectedPlayer.age} años • OVR {selectedPlayer.rating} • {selectedPlayer.clubName}
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setSelectedPlayer(null)}
-                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {/* Breakdown calculation cards */}
-            <div className="space-y-2 text-xs">
-              <div className="font-bold text-stone-300 uppercase tracking-wider text-[10px]">
-                Desglose del Algoritmo Transfermarkt
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div className="rounded-xl bg-[#1a1a28] p-3 border border-stone-800">
-                  <span className="text-stone-400 text-[10px] uppercase font-bold block">Cotización Oficial</span>
-                  <span className="text-lg font-black text-emerald-400">{selectedPlayer.valueFormatted}</span>
-                  <span className="text-[10px] text-stone-400 block font-mono mt-0.5">{selectedPlayer.valueEURFormatted} EUR</span>
-                </div>
-
-                <div className="rounded-xl bg-[#1a1a28] p-3 border border-stone-800">
-                  <span className="text-stone-400 text-[10px] uppercase font-bold block">Sueldo Acorde a Mercado</span>
-                  <span className="text-lg font-black text-amber-400">{selectedPlayer.wageFormatted}</span>
-                  <span className="text-[10px] text-stone-400 block font-mono mt-0.5">${selectedPlayer.monthlyWageUSD} USD/mes</span>
-                </div>
-              </div>
-
-              <div className="rounded-xl bg-[#181824] p-3 border border-stone-800/80 space-y-2 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-stone-400">Liga & Coeficiente:</span>
-                  <span className="font-bold text-white">{selectedPlayer.tier}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-stone-400">Curva de Edad:</span>
-                  <span className="font-bold text-purple-300 capitalize">{selectedPlayer.ageCategory.replace('_', ' ')}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-stone-400">Posición Táctica:</span>
-                  <span className="font-bold text-white">{selectedPlayer.position}</span>
-                </div>
-                <div className="flex justify-between pt-1 border-t border-stone-800">
-                  <span className="text-stone-400 flex items-center gap-1">
-                    <ShieldCheck className="w-3.5 h-3.5 text-indigo-400" /> Cláusula de Rescisión:
-                  </span>
-                  <span className="font-bold text-indigo-300 font-mono">
-                    {formatMoneyAmount(Math.round(selectedPlayer.valueUSD * 3), selectedClub?.leagueId || 'liga_mx')} (Estándar)
-                  </span>
-                </div>
-              </div>
-
-              {/* Player Agent info */}
-              {(() => {
-                const ag = getPlayerAgent({
-                  id: selectedPlayer.id,
-                  name: selectedPlayer.name,
-                  age: selectedPlayer.age,
-                  position: selectedPlayer.position,
-                  rating: selectedPlayer.rating,
-                  valueFormatted: selectedPlayer.valueFormatted,
-                  wageFormatted: selectedPlayer.wageFormatted,
-                  nationality: selectedPlayer.nationality,
-                  flag: selectedPlayer.flag,
-                  contractYears: 2
-                });
-                return (
-                  <div className="rounded-xl bg-[#1a1a2b] p-3 border border-stone-800 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div className="text-[10px] font-black uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
-                        <Briefcase className="h-3.5 w-3.5 text-indigo-400" /> Representante
-                      </div>
-                      <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${ag.badgeColor}`}>
-                        {ag.personalityLabel}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-600 to-purple-700 flex items-center justify-center text-white font-black text-[11px]">
-                          {ag.avatarSeed}
-                        </div>
-                        <div>
-                          <div className="text-xs font-bold text-white leading-tight">{ag.name}</div>
-                          <div className="text-[10px] text-stone-400">{ag.agencyName}</div>
-                        </div>
-                      </div>
-                      <div className="text-right">
-                        <span className="text-[10px] text-stone-400 block">Comisión</span>
-                        <span className="text-xs font-bold text-indigo-300">{ag.commissionPct}%</span>
-                      </div>
-                    </div>
-
-                    <p className="text-[11px] italic text-stone-300 bg-[#12121d] p-2 rounded-lg border border-stone-800/80 flex items-start gap-1.5">
-                      <Quote className="w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5" />
-                      <span>"{ag.quote}"</span>
-                    </p>
-                  </div>
-                );
-              })()}
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-800">
-              <button
-                onClick={() => setSelectedPlayer(null)}
-                className="rounded-xl border border-stone-700 px-4 py-2 text-xs font-bold text-stone-300 hover:bg-stone-800"
-              >
-                Cerrar
-              </button>
-              <button
-                onClick={() => {
-                  const p = selectedPlayer;
-                  setSelectedPlayer(null);
-                  handleOpenNegotiation(p);
-                }}
-                className="rounded-xl bg-red-600 px-4 py-2 text-xs font-black uppercase text-white hover:bg-red-500 shadow-md"
-              >
-                Realizar Oferta de Fichaje
-              </button>
-            </div>
-          </div>
-        </div>
+        <PlayerProfileModal
+          player={selectedPlayer as any}
+          onClose={() => setSelectedPlayer(null)}
+          onOfferTransfer={(p) => handleOpenNegotiation(p as any)}
+        />
       )}
 
       {/* MODAL: NEGOCIACIÓN DE TRASPASO */}

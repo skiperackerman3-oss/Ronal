@@ -20,8 +20,8 @@ import {
 } from 'lucide-react';
 import { ClubProfile } from '../../types';
 import { ALL_DATABASE_CLUBS, LEAGUES } from '../../data/clubs';
-import { getItemForCurrentSave } from '../../utils/saveManager';
 import { FinancialLogEntry } from '../../services/financialEngine';
+import { getClubFinancialLogs } from '../../services/treasuryService';
 
 export interface GlobalTransactionEntry extends FinancialLogEntry {
   clubId: string;
@@ -57,32 +57,23 @@ export const GlobalTransactionHistoryTable: React.FC<GlobalTransactionHistoryTab
     const clubsSource = ALL_DATABASE_CLUBS;
 
     clubsSource.forEach(club => {
-      const logKey = `financial_logs_${club.id}`;
-      const savedLogsRaw = getItemForCurrentSave(logKey);
-
-      if (savedLogsRaw) {
-        try {
-          const parsedLogs = JSON.parse(savedLogsRaw);
-          if (Array.isArray(parsedLogs) && parsedLogs.length > 0) {
-            parsedLogs.forEach((log: FinancialLogEntry, index: number) => {
-              if (log.description && log.description.toLowerCase().includes('audit. correccion')) {
-                return;
-              }
-              transactions.push({
-                ...log,
-                clubId: club.id,
-                clubName: club.name,
-                clubCountry: club.country,
-                clubFlag: club.countryFlag,
-                clubPrimaryColor: club.primaryColor || '#dc2626',
-                leagueId: club.leagueId,
-                leagueName: club.leagueName || club.leagueId,
-                sequenceIndex: index
-              });
-            });
-          }
-        } catch {}
-      }
+      const logs = getClubFinancialLogs(club.id);
+      logs.forEach((log: FinancialLogEntry, index: number) => {
+        if (log.description && log.description.toLowerCase().includes('audit. correccion')) {
+          return;
+        }
+        transactions.push({
+          ...log,
+          clubId: club.id,
+          clubName: club.name,
+          clubCountry: club.country,
+          clubFlag: club.countryFlag,
+          clubPrimaryColor: club.primaryColor || '#dc2626',
+          leagueId: club.leagueId,
+          leagueName: club.leagueName || club.leagueId,
+          sequenceIndex: index
+        });
+      });
     });
 
     return transactions;

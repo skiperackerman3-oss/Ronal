@@ -954,13 +954,41 @@ export const EconomiaPage: React.FC = () => {
                     <div className="flex justify-between items-center mb-1">
                       <span className="flex items-center gap-1.5">
                         <span>Premios de Competición (Copas y Torneos):</span>
-                        <span className="rounded bg-amber-500/20 text-amber-300 px-1.5 py-0.2 text-[9px] font-bold border border-amber-500/30" title="Basado en las reglas oficiales de premios de competición">Reglas Oficiales</span>
+                        <span className="rounded bg-amber-500/20 text-amber-300 px-1.5 py-0.2 text-[9px] font-bold border border-amber-500/30" title="Basado en los premios reales devengados en competiciones oficiales">Reglas Oficiales</span>
                       </span>
                       <span className="font-mono text-white font-bold">{displayCurrency(financials.competitionPrizesUSD)}</span>
                     </div>
                     <div className="h-1.5 w-full bg-stone-900 rounded-full overflow-hidden">
                       <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${Math.round((financials.competitionPrizesUSD / Math.max(1, financials.totalRevenueUSD)) * 100)}%` }} />
                     </div>
+                    {financials.competitionPrizesUSD > 0 && (
+                      <div className="mt-2 pl-2.5 border-l-2 border-stone-800 space-y-1.5 text-[11px] bg-stone-900/30 p-2 rounded-r-lg">
+                        {financials.copaCentroamericanaPrizesUSD > 0 && (
+                          <div className="flex justify-between items-center">
+                            <span className="text-amber-300/90 flex items-center gap-1">
+                              <span>🏆</span> Copa Centroamericana:
+                            </span>
+                            <span className="font-mono text-emerald-400 font-semibold">{displayCurrency(financials.copaCentroamericanaPrizesUSD)}</span>
+                          </div>
+                        )}
+                        {financials.otherInternationalPrizesUSD > 0 && (
+                          <div className="flex justify-between items-center">
+                            <span className="text-blue-300/90 flex items-center gap-1">
+                              <span>🌐</span> Otras Comp. Internacionales:
+                            </span>
+                            <span className="font-mono text-emerald-400 font-semibold">{displayCurrency(financials.otherInternationalPrizesUSD)}</span>
+                          </div>
+                        )}
+                        {financials.nationalPrizesUSD > 0 && (
+                          <div className="flex justify-between items-center">
+                            <span className="text-emerald-300/90 flex items-center gap-1">
+                              <span>🏅</span> Copas Nacionales / Liga:
+                            </span>
+                            <span className="font-mono text-emerald-400 font-semibold">{displayCurrency(financials.nationalPrizesUSD)}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Item 6: Venta de Jugadores (Traspasos) */}

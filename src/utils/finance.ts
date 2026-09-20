@@ -342,6 +342,9 @@ export interface ClubFinancialStatement {
   sponsorshipsUSD: number;
   commercialMerchUSD: number;
   competitionPrizesUSD: number;
+  copaCentroamericanaPrizesUSD: number;
+  otherInternationalPrizesUSD: number;
+  nationalPrizesUSD: number;
   transferRevenueUSD: number;
   totalRevenueUSD: number;
 
@@ -374,27 +377,66 @@ export interface ClubFinancialStatement {
   treasuryLocalFormatted: string;
 }
 
-// Parse string numbers like "$ 3,200,000" or "$ 38k / mes" or "$ 1.2M" or "$ 560k/s"
+// Parse string numbers like "$ 3,200,000" or "$ 38k / mes" or "$ 1.2M" or "$ 560k/s" or "€ 390.000"
 export function parseFormattedCurrency(str: string): number {
   if (!str) return 0;
 
+  const isNegative = str.includes('-');
   const isWeekly = /\/(?:s|sem|semana|w|week)\b/i.test(str);
   let amount = 0;
 
   // Check for suffixes like 'b', 'm', 'k'
-  const bMatch = str.match(/([0-9.]+)\s*b(?:\/|\s|$)/i);
-  const mMatch = str.match(/([0-9.]+)\s*m(?:\/|\s|$)/i);
-  const kMatch = str.match(/([0-9.]+)\s*k(?:\/|\s|$)/i);
+  const bMatch = str.match(/([0-9]+(?:[.,][0-9]+)?)\s*b(?:\/|\s|$)/i);
+  const mMatch = str.match(/([0-9]+(?:[.,][0-9]+)?)\s*m(?:\/|\s|$)/i);
+  const kMatch = str.match(/([0-9]+(?:[.,][0-9]+)?)\s*k(?:\/|\s|$)/i);
 
   if (bMatch) {
-    amount = Math.round(parseFloat(bMatch[1]) * 1000000000);
+    amount = Math.round(parseFloat(bMatch[1].replace(',', '.')) * 1000000000);
   } else if (mMatch) {
-    amount = Math.round(parseFloat(mMatch[1]) * 1000000);
+    amount = Math.round(parseFloat(mMatch[1].replace(',', '.')) * 1000000);
   } else if (kMatch) {
-    amount = Math.round(parseFloat(kMatch[1]) * 1000);
+    amount = Math.round(parseFloat(kMatch[1].replace(',', '.')) * 1000);
   } else {
-    const cleaned = str.replace(/[^0-9.]/g, '');
-    amount = Math.round(parseFloat(cleaned) || 0);
+    const numStr = str.replace(/[^0-9.,]/g, '').trim();
+    if (!numStr) return 0;
+
+    let normalizedStr = numStr;
+    const hasDot = numStr.includes('.');
+    const hasComma = numStr.includes(',');
+
+    if (hasDot && hasComma) {
+      const lastDot = numStr.lastIndexOf('.');
+      const lastComma = numStr.lastIndexOf(',');
+      if (lastComma > lastDot) {
+        normalizedStr = numStr.replace(/\./g, '').replace(',', '.');
+      } else {
+        normalizedStr = numStr.replace(/,/g, '');
+      }
+    } else if (hasDot) {
+      const dotParts = numStr.split('.');
+      if (dotParts.length > 2) {
+        normalizedStr = numStr.replace(/\./g, '');
+      } else if (dotParts.length === 2) {
+        if (dotParts[1].length === 3) {
+          normalizedStr = numStr.replace(/\./g, '');
+        } else {
+          normalizedStr = numStr;
+        }
+      }
+    } else if (hasComma) {
+      const commaParts = numStr.split(',');
+      if (commaParts.length > 2) {
+        normalizedStr = numStr.replace(/,/g, '');
+      } else if (commaParts.length === 2) {
+        if (commaParts[1].length === 3) {
+          normalizedStr = numStr.replace(/,/g, '');
+        } else {
+          normalizedStr = numStr.replace(',', '.');
+        }
+      }
+    }
+
+    amount = Math.round(parseFloat(normalizedStr) || 0);
   }
 
   // If weekly wage was passed, convert to monthly equivalent (4.33 weeks per month)
@@ -402,7 +444,7 @@ export function parseFormattedCurrency(str: string): number {
     amount = Math.round(amount * 4.33);
   }
 
-  return amount;
+  return isNegative ? -amount : amount;
 }
 
 export function parseCapacity(capacityStr: string): number {
@@ -479,7 +521,6 @@ export function calculateClubBaselineProjection(club: ClubProfile) {
       }
     }
   } catch {}
-  treasuryUSD = Math.max(25000, treasuryUSD);
 
   const tierMinRevenueUSD = 
     config.tierLevel === 'elite' ? 60000000 :
@@ -656,6 +697,35 @@ function getClubParticipatingTournamentPrizes(club: ClubProfile): number {
   return totalPrizesUSD;
 }
 
+export function classifyFinancialLogPrize(log: { category?: string; description?: string }): 'copa_centroamericana' | 'other_international' | 'national_cup' {
+  const desc = (log.description || '').normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  
+  if (
+    desc.includes('copa centroamericana') ||
+    desc.includes('centroamericana') ||
+    desc.includes('cca') ||
+    desc.includes('copa_centroamericana')
+  ) {
+    return 'copa_centroamericana';
+  }
+
+  if (
+    desc.includes('concacaf champions') ||
+    desc.includes('champions cup') ||
+    desc.includes('ccc') ||
+    desc.includes('leagues cup') ||
+    desc.includes('copa libertadores') ||
+    desc.includes('libertadores') ||
+    desc.includes('mundial de clubes') ||
+    desc.includes('continental') ||
+    desc.includes('internacional')
+  ) {
+    return 'other_international';
+  }
+
+  return 'national_cup';
+}
+
 export function calculateClubFinancials(club: ClubProfile): ClubFinancialStatement {
   const config = LEAGUE_ECONOMIES[club.leagueId] || LEAGUE_ECONOMIES.guatemala;
   
@@ -694,7 +764,6 @@ export function calculateClubFinancials(club: ClubProfile): ClubFinancialStateme
       }
     }
   } catch {}
-  treasuryUSD = Math.max(25000, treasuryUSD);
 
   const base = calculateClubBaselineProjection(club);
 
@@ -704,22 +773,11 @@ export function calculateClubFinancials(club: ClubProfile): ClubFinancialStateme
   let sponsorshipsUSD = base.sponsorshipsUSD;
   let commercialMerchUSD = base.commercialMerchUSD;
 
-  // Generate a realistic baseline for competition prizes based on club quality and actual qualified tournaments
-  const hashClubId = (idStr: string) => {
-    let hash = 0;
-    for (let i = 0; i < idStr.length; i++) {
-      hash = (hash << 5) - hash + idStr.charCodeAt(i);
-      hash |= 0;
-    }
-    return Math.abs(hash);
-  };
-  const clubSeed = hashClubId(club.id);
-  const prizeVariance = 0.95 + ((clubSeed % 11) / 100); // subtle 0.95x - 1.05x variance
-  const isCcaParticipant = isCopaCentroamericanaTeam(club);
-
-  const baselinePrizesUSD = isCcaParticipant ? 160000 : getClubParticipatingTournamentPrizes(club);
-  let competitionPrizesUSD = isCcaParticipant ? 160000 : Math.round(baselinePrizesUSD * prizeVariance);
-  let loggedCompetitionPrizesUSD = 0;
+  // Competition prizes are derived strictly from real transactions logged in game (zero baseline, no fixed estimates)
+  let copaCentroamericanaPrizesUSD = 0;
+  let otherInternationalPrizesUSD = 0;
+  let nationalPrizesUSD = 0;
+  let competitionPrizesUSD = 0;
 
   // Transfer revenue and expenses start strictly at 0 to contain only in-game used transactions
   let transferRevenueUSD = 0;
@@ -735,7 +793,7 @@ export function calculateClubFinancials(club: ClubProfile): ClubFinancialStateme
   let transferAmortizationUSD = base.transferAmortizationUSD;
   let academyUSD = base.academyUSD;
 
-  // READ STRICTLY ONLY THE REAL FINANCIAL LOGS SAVED IN THE GAME TO ACCUMULATE DYNAMIC VALUES (TRANSFERS AND EXTRA PRIZES)
+  // READ STRICTLY ONLY THE REAL FINANCIAL LOGS SAVED IN THE GAME TO ACCUMULATE DYNAMIC VALUES (TRANSFERS AND REAL PRIZES)
   try {
     const logsStr = getItemForCurrentSave(`financial_logs_${club.id}`);
     if (logsStr) {
@@ -758,8 +816,13 @@ export function calculateClubFinancials(club: ClubProfile): ClubFinancialStateme
             if (category === 'Traspaso') {
               transferRevenueUSD += amount;
             } else if (category === 'Bono Partido' || category === 'Premios de competición') {
-              if (!normDesc.includes('participacion') && !normDesc.includes('participa')) {
-                loggedCompetitionPrizesUSD += amount;
+              const prizeType = classifyFinancialLogPrize(l);
+              if (prizeType === 'copa_centroamericana') {
+                copaCentroamericanaPrizesUSD += amount;
+              } else if (prizeType === 'other_international') {
+                otherInternationalPrizesUSD += amount;
+              } else {
+                nationalPrizesUSD += amount;
               }
             }
           } else if (l.type === 'expense') {
@@ -772,7 +835,7 @@ export function calculateClubFinancials(club: ClubProfile): ClubFinancialStateme
     }
   } catch {}
 
-  competitionPrizesUSD += loggedCompetitionPrizesUSD;
+  competitionPrizesUSD = copaCentroamericanaPrizesUSD + otherInternationalPrizesUSD + nationalPrizesUSD;
 
   const totalRevenueUSD = tvRightsUSD + matchdayUSD + sponsorshipsUSD + commercialMerchUSD + competitionPrizesUSD + transferRevenueUSD;
   const totalExpensesUSD = playerWagesUSD + staffWagesUSD + stadiumMaintenanceUSD + travelLogisticsUSD + commercialOperationsUSD + taxAndSocialChargesUSD + transferAmortizationUSD + academyUSD + transferExpenseUSD;
@@ -795,6 +858,9 @@ export function calculateClubFinancials(club: ClubProfile): ClubFinancialStateme
     sponsorshipsUSD,
     commercialMerchUSD,
     competitionPrizesUSD,
+    copaCentroamericanaPrizesUSD,
+    otherInternationalPrizesUSD,
+    nationalPrizesUSD,
     transferRevenueUSD,
     totalRevenueUSD,
     playerWagesUSD,

@@ -26,19 +26,22 @@ import {
 } from 'lucide-react';
 import { useNavigation } from '../context/NavigationContext';
 import { Player } from '../types';
-import { getCompleteClubRoster, saveClubRoster, scoutPlayerPotential, autoAssignTacticalStarters, calculateDynamicClubRating, calculatePlayerTacticalAttributes } from '../utils/players';
+import { getCompleteClubRoster, saveClubRoster, scoutPlayerPotential, autoAssignTacticalStarters, calculateDynamicClubRating, calculatePlayerTacticalAttributes, calculateStartingXIOvr, resolveStartingXI } from '../utils/players';
 import { calculateTransfermarktPlayer, getLeagueTierLevel } from '../utils/transfermarkt';
 import { getStoredPlayerStats } from '../utils/playerStats';
 import { formatMoneyAmount } from '../utils/clubService';
 import { getItemForCurrentSave } from '../utils/saveManager';
 import { ContractRenewalModal } from '../components/club/ContractRenewalModal';
+import { PlayerProfileModal } from '../components/common/PlayerProfileModal';
 import { LineupTacticsModal } from '../components/club/LineupTacticsModal';
 import { getPlayerAgent } from '../utils/agents';
 import { ALL_CLUBS } from '../data/clubs';
+import { debitClubTreasury } from '../services/treasuryService';
+import { recordPlayerClubTransfer } from '../utils/playerCareerEngine';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 
 export const PlantillaPage: React.FC = () => {
-  const { selectedClub, gameRound, seasonYear, tournamentType, deductFromTreasury } = useNavigation();
+  const { selectedClub, setSelectedClub, gameRound, seasonYear, tournamentType, deductFromTreasury, addToTreasury } = useNavigation();
 
   // Get full complete roster for selected club
   const allPlayers = useMemo(() => {
@@ -75,7 +78,7 @@ export const PlantillaPage: React.FC = () => {
 
   // Venta y Cesión states
   const [playerToSell, setPlayerToSell] = useState<Player | null>(null);
-  const [sellOffer, setSellOffer] = useState<{ amount: number, clubName: string } | null>(null);
+  const [sellOffer, setSellOffer] = useState<{ amount: number, buyerClubId: string, clubName: string } | null>(null);
   
   const [playerToLoan, setPlayerToLoan] = useState<Player | null>(null);
   const [loanOffer, setLoanOffer] = useState<{ wageCoveragePct: number, clubName: string } | null>(null);
@@ -261,9 +264,9 @@ export const PlantillaPage: React.FC = () => {
   const starters = combinedPlayers.filter(p => p.isStarter);
   const bench = combinedPlayers.filter(p => !p.isStarter);
   const dynamicClubRating = calculateDynamicClubRating(combinedPlayers);
-  const startersAvgRating = starters.length > 0 
-    ? Math.round(starters.reduce((acc, p) => acc + p.rating, 0) / starters.length) 
-    : dynamicClubRating;
+  const startersAvgRating = Math.round(
+    calculateStartingXIOvr(starters.length > 0 ? starters : resolveStartingXI(combinedPlayers))
+  );
   const benchAvgRating = bench.length > 0 
     ? Math.round(bench.reduce((acc, p) => acc + p.rating, 0) / bench.length) 
     : Math.max(35, dynamicClubRating - 5);
@@ -371,10 +374,11 @@ export const PlantillaPage: React.FC = () => {
     
     if (potentialBuyers.length === 0) potentialBuyers = otherClubs;
     
-    const randomClub = potentialBuyers[Math.floor(Math.random() * potentialBuyers.length)];
+    const randomClub = potentialBuyers[Math.floor(Math.random() * potentialBuyers.length)] || otherClubs[0];
     
     setSellOffer({
       amount,
+      buyerClubId: randomClub ? randomClub.id : (otherClubs[0]?.id || 'extranjero'),
       clubName: randomClub ? randomClub.name : 'Club Extranjero'
     });
   };
@@ -382,17 +386,69 @@ export const PlantillaPage: React.FC = () => {
   const handleConfirmSell = () => {
     if (!playerToSell || !sellOffer) return;
     
+    const buyerClubId = sellOffer.buyerClubId;
+    const buyerClub = ALL_CLUBS.find(c => c.id === buyerClubId);
+
+    // 1. Debit CPU buying club treasury; abort if insufficient funds
+    const debitResult = debitClubTreasury({
+      clubId: buyerClubId,
+      amountUSD: sellOffer.amount,
+      description: `Fichaje de ${playerToSell.name} del ${selectedClub.name}`,
+      category: 'Traspaso',
+      allowOverdraft: false
+    });
+
+    if (!debitResult.success) {
+      setToastAlert(`Operación cancelada: El ${sellOffer.clubName} no cuenta con liquidez suficiente en su tesorería.`);
+      setPlayerToSell(null);
+      setSellOffer(null);
+      setSelectedPlayer(null);
+      return;
+    }
+
+    // 2. Credit user club treasury
+    addToTreasury(sellOffer.amount, `Venta de ${playerToSell.name} al ${sellOffer.clubName}`);
+
+    // 3. Add player to buyer club roster preserving player.id, rating/OVR and all attributes
+    if (buyerClub) {
+      const buyerRoster = getCompleteClubRoster(buyerClub);
+      if (!buyerRoster.some(p => p.id === playerToSell.id)) {
+        const transferredPlayer: Player = {
+          ...playerToSell,
+          id: playerToSell.id,
+          contractYears: 3,
+          wageFormatted: playerToSell.wageFormatted || '$2k / mes'
+        };
+        const updatedBuyerRoster = [...buyerRoster, transferredPlayer];
+        saveClubRoster(buyerClubId, updatedBuyerRoster);
+      }
+    }
+
+    // 4. Remove player from user club roster and save
     const newFullRoster = combinedPlayers.filter(p => p.id !== playerToSell.id);
     saveClubRoster(selectedClub.id, newFullRoster);
+    setSelectedClub(prev => ({
+      ...prev,
+      players: newFullRoster
+    }));
     
-    deductFromTreasury(-sellOffer.amount, `Venta de ${playerToSell.name} al ${sellOffer.clubName}`);
-    
+    // 5. Register transfer career period
+    recordPlayerClubTransfer({
+      player: playerToSell,
+      fromClub: selectedClub,
+      toClub: buyerClub || { id: buyerClubId, name: sellOffer.clubName, leagueId: 'guatemala' },
+      seasonYear: seasonYear || 2026,
+      tournamentType: tournamentType || 'Apertura',
+      transferFeeUSD: sellOffer.amount,
+    });
+
     setRosterOverrides(prev => {
         const next = { ...prev };
         delete next[playerToSell.id];
         return next;
     });
 
+    setToastAlert(`¡Venta completada con éxito! ${playerToSell.name} fue transferido al ${sellOffer.clubName}.`);
     setPlayerToSell(null);
     setSellOffer(null);
     setSelectedPlayer(null); // Close modal
@@ -979,474 +1035,17 @@ export const PlantillaPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Player Detail Modal */}
+      {/* Player Profile Modal */}
       {selectedPlayer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm animate-fade-in">
-          <div className="relative w-full max-w-lg rounded-2xl border border-stone-800 bg-[#14141d] p-6 shadow-2xl space-y-5">
-            {/* Close Button */}
-            <button
-              onClick={() => setSelectedPlayer(null)}
-              className="absolute right-4 top-4 rounded-xl bg-stone-800/80 p-1.5 text-stone-400 hover:text-white hover:bg-stone-700 transition-colors"
-            >
-              <X className="h-4 w-4" />
-            </button>
-
-            {/* Header / Avatar */}
-            <div className="flex items-center gap-4">
-              {(() => {
-                const progression = selectedPlayer.progressionPercent || 0;
-                const radius = 24;
-                const stroke = 4;
-                const circumference = 2 * Math.PI * radius;
-                const strokeDashoffset = circumference - (progression / 100) * circumference;
-
-                return (
-                  <div className="relative h-16 w-16 shrink-0 flex items-center justify-center bg-[#171722]/80 rounded-2xl border border-stone-800 shadow-xl" title={`${progression}% de progreso para subir a OVR ${selectedPlayer.rating + 1}`}>
-                    <svg className="w-full h-full transform -rotate-90">
-                      <circle
-                        cx="32"
-                        cy="32"
-                        r={radius}
-                        className="stroke-stone-800/80"
-                        strokeWidth={stroke}
-                        fill="transparent"
-                      />
-                      <circle
-                        cx="32"
-                        cy="32"
-                        r={radius}
-                        className="stroke-emerald-400"
-                        strokeWidth={stroke}
-                        fill="transparent"
-                        strokeDasharray={circumference}
-                        strokeDashoffset={strokeDashoffset}
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                    <div className="absolute flex flex-col items-center justify-center leading-none">
-                      <span className="text-[8px] font-bold text-stone-400 uppercase tracking-wider mb-0.5">OVR</span>
-                      <span className="text-sm font-black text-stone-100">{selectedPlayer.rating}</span>
-                      <span className="text-[9px] font-black text-emerald-400 font-mono mt-0.5">+{progression}%</span>
-                    </div>
-                  </div>
-                );
-              })()}
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-lg font-black text-white">{selectedPlayer.name}</h3>
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase border ${getPosBadgeClass(selectedPlayer.position)}`}>
-                    {selectedPlayer.position}
-                  </span>
-                </div>
-                <div className="text-xs text-stone-400 mt-0.5 flex items-center gap-2">
-                  <span>{selectedPlayer.flag} {selectedPlayer.nationality}</span>
-                  <span>•</span>
-                  <span>{selectedPlayer.age} años</span>
-                </div>
-                <div className="text-xs font-bold text-stone-300 mt-1">
-                  Perteneciente a: <span className="text-red-400">{selectedClub.name}</span>
-                </div>
-              </div>
-            </div>
-
-            {/* OVR Rating Card & Tactical Attributes */}
-            <div className="rounded-xl bg-[#1a1a26] p-4 border border-stone-800/80 flex flex-col space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-stone-400">Nivel de Rendimiento Global</div>
-                  <div className="text-xs text-stone-300 mt-0.5">Evolución de los últimos 5 años</div>
-                </div>
-                <div className={`px-3 py-1.5 rounded-xl text-xl font-black ${getRatingBadgeColor(selectedPlayer.rating)}`}>
-                  {selectedPlayer.rating} OVR
-                </div>
-              </div>
-              
-              {/* 6 Core Tactical Attributes (FIFA / FM Matrix) */}
-              {(() => {
-                const tacData = calculatePlayerTacticalAttributes(
-                  selectedPlayer.rating, 
-                  selectedPlayer.position, 
-                  selectedPlayer.age * 13 + selectedPlayer.rating
-                );
-                return (
-                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-1 border-t border-stone-800/60">
-                    {tacData.attributes.map(attr => {
-                      const attrColor = attr.value >= 80 ? 'text-amber-400 bg-amber-950/40 border-amber-800/50' 
-                                      : attr.value >= 70 ? 'text-emerald-400 bg-emerald-950/40 border-emerald-800/50'
-                                      : attr.value >= 60 ? 'text-teal-400 bg-teal-950/40 border-teal-800/50'
-                                      : 'text-stone-300 bg-stone-900/60 border-stone-800';
-                      return (
-                        <div key={attr.key} className={`flex flex-col items-center justify-center p-2 rounded-xl border ${attrColor}`}>
-                          <span className="text-[9px] font-bold uppercase tracking-wider opacity-80">{attr.key}</span>
-                          <span className="text-sm font-black font-mono mt-0.5">{attr.value}</span>
-                          <span className="text-[8px] text-stone-400 truncate max-w-full">{attr.label}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
-
-              <div className="h-28 w-full -ml-4">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={(() => {
-                    const data = [];
-                    const startAge = Math.max(16, selectedPlayer.age - 5);
-                    let currentRating = selectedPlayer.rating;
-                    for (let age = selectedPlayer.age; age >= startAge; age--) {
-                      data.unshift({
-                        name: `${age}a`,
-                        OVR: Math.max(40, currentRating),
-                      });
-                      if (age <= 23) currentRating -= Math.floor(Math.random() * 4) + 2; 
-                      else if (age <= 29) currentRating -= Math.floor(Math.random() * 2); 
-                      else currentRating += Math.floor(Math.random() * 3); 
-                    }
-                    return data;
-                  })()}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#292524" vertical={false} />
-                    <XAxis dataKey="name" stroke="#78716c" fontSize={10} tickLine={false} axisLine={false} />
-                    <YAxis domain={['auto', 'auto']} stroke="#78716c" fontSize={10} tickLine={false} axisLine={false} width={30} />
-                    <Tooltip 
-                      contentStyle={{ backgroundColor: '#1c1917', border: '1px solid #44403c', borderRadius: '0.5rem', fontSize: '12px' }}
-                      itemStyle={{ color: '#34d399', fontWeight: 'bold' }}
-                    />
-                    <Line type="monotone" dataKey="OVR" stroke="#34d399" strokeWidth={3} dot={{ fill: '#059669', r: 4 }} activeDot={{ r: 6 }} />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-
-            {/* Financial Details */}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="rounded-xl bg-[#171722] p-3 border border-stone-800">
-                <div className="text-[10px] uppercase font-bold text-stone-400 flex items-center gap-1">
-                  <DollarSign className="h-3 w-3 text-emerald-400" /> Valor de Mercado
-                </div>
-                <div className="text-base font-black text-emerald-400 mt-1 font-mono">
-                  {selectedPlayer.valueFormatted}
-                </div>
-              </div>
-
-              <div className="rounded-xl bg-[#171722] p-3 border border-stone-800">
-                <div className="text-[10px] uppercase font-bold text-stone-400 flex items-center gap-1">
-                  <Award className="h-3 w-3 text-amber-400" /> Salario Mensual
-                </div>
-                <div className="text-base font-black text-stone-200 mt-1 font-mono">
-                  {selectedPlayer.wageFormatted}
-                </div>
-              </div>
-
-              {/* Release Clause (Cláusula de Rescisión) */}
-              <div className="rounded-xl bg-[#171722] p-3 border border-stone-800 col-span-2">
-                <div className="text-[10px] uppercase font-bold text-stone-400 flex items-center justify-between">
-                  <span className="flex items-center gap-1">
-                    <ShieldCheck className="h-3.5 w-3.5 text-indigo-400" /> Cláusula de Rescisión
-                  </span>
-                  <span className="text-[10px] text-indigo-400 font-semibold bg-indigo-950/60 px-2 py-0.5 rounded border border-indigo-800/40">
-                    {selectedPlayer.releaseClauseFormatted ? 'Definida' : 'Opcional / Por defecto'}
-                  </span>
-                </div>
-                <div className="text-sm font-black text-indigo-300 mt-1 font-mono">
-                  {selectedPlayer.releaseClauseFormatted 
-                    ? selectedPlayer.releaseClauseFormatted 
-                    : selectedPlayer.releaseClauseUSD 
-                      ? formatMoneyAmount(selectedPlayer.releaseClauseUSD, selectedClub.leagueId)
-                      : `${formatMoneyAmount(Math.round((calculateTransfermarktPlayer(selectedPlayer.rating, selectedClub.leagueId, selectedPlayer.age, selectedPlayer.position, selectedPlayer.hypeFactor).marketValueUSD || 200000) * 3), selectedClub.leagueId)} (Estándar 3x)`}
-                </div>
-              </div>
-
-              {/* Contract Status Card */}
-              <div className="rounded-xl bg-[#171722] p-3 border border-stone-800 col-span-2 flex items-center justify-between">
-                <div>
-                  <div className="text-[10px] uppercase font-bold text-stone-400 flex items-center gap-1">
-                    <Clock className="h-3.5 w-3.5 text-amber-400" /> Vigencia de Contrato
-                  </div>
-                  <div className={`text-sm font-black mt-0.5 ${
-                    (selectedPlayer.contractYears || 1) <= 1 ? 'text-amber-400' : 'text-emerald-400'
-                  }`}>
-                    {selectedPlayer.contractYears || 1} {(selectedPlayer.contractYears || 1) === 1 ? 'Año restante (¡Por vencer!)' : 'Años restantes'}
-                  </div>
-                </div>
-                <button
-                  onClick={() => {
-                    const target = selectedPlayer;
-                    setSelectedPlayer(null);
-                    setPlayerToRenew(target);
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-emerald-950 transition cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  Renovar Contrato
-                </button>
-              </div>
-
-              {/* Monitoreo y Proyección de Mercado */}
-              {(selectedPlayer.marketInterest || (selectedPlayer.hypeFactor && selectedPlayer.hypeFactor > 1.0)) && (
-                <div className="rounded-xl bg-gradient-to-br from-[#12121e] to-[#1a1329] p-3.5 border border-purple-900/60 col-span-2 space-y-2">
-                  <div className="text-[10px] uppercase font-bold text-purple-400 flex items-center gap-1.5">
-                    <TrendingUp className="h-3.5 w-3.5 text-purple-400" /> Monitoreo y Proyección de Mercado
-                  </div>
-                  <div className="flex flex-col gap-2 pt-1">
-                    {selectedPlayer.marketInterest && (
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-stone-400">Interés de Compra:</span>
-                        <span className="font-extrabold text-emerald-400 bg-emerald-950/60 px-2.5 py-1 rounded border border-emerald-800 text-[11px]">
-                          🔍 {selectedPlayer.marketInterest}
-                        </span>
-                      </div>
-                    )}
-                    {selectedPlayer.hypeFactor && selectedPlayer.hypeFactor > 1.0 && (
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-stone-400">Factor de Valorización (Spotlight Hype):</span>
-                        <span className="font-extrabold text-amber-400 bg-amber-950/60 px-2.5 py-1 rounded border border-amber-800/80 text-[11px] flex items-center gap-1">
-                          🔥 x{selectedPlayer.hypeFactor.toFixed(2)} Premium
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Potencial Oculto & Informe de Ojeo */}
-              <div className="rounded-xl bg-gradient-to-br from-[#12121f] to-[#1b172a] p-4 border border-amber-900/50 col-span-2 space-y-3 shadow-md">
-                <div className="flex items-center justify-between">
-                  <div className="text-[10px] font-black uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-amber-400" /> Potencial & Scouting Report
-                  </div>
-                  {selectedPlayer.potentialRevealed ? (
-                    <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border border-amber-500/40 bg-amber-950/60 text-amber-300">
-                      ⭐ Techo: {selectedPlayer.potential || selectedPlayer.rating} OVR
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full border border-stone-700 bg-stone-900 text-stone-400">
-                      🔒 Potencial Oculto
-                    </span>
-                  )}
-                </div>
-
-                {selectedPlayer.potentialRevealed ? (
-                  <div className="space-y-2.5 pt-1">
-                    {/* Progress Bar from current Rating to Potential */}
-                    <div>
-                      <div className="flex justify-between text-xs mb-1">
-                        <span className="text-stone-400">Margen hacia el Techo Deportivo:</span>
-                        <span className="font-mono font-bold text-amber-300">
-                          {selectedPlayer.rating} / {selectedPlayer.potential || selectedPlayer.rating} OVR
-                        </span>
-                      </div>
-                      <div className="h-2 w-full rounded-full bg-stone-900 overflow-hidden border border-stone-800">
-                        <div
-                          className="h-full bg-gradient-to-r from-emerald-500 via-amber-400 to-amber-500 rounded-full transition-all"
-                          style={{
-                            width: `${Math.min(100, Math.max(10, ((selectedPlayer.rating - 35) / Math.max(1, ((selectedPlayer.potential || selectedPlayer.rating) - 35))) * 100))}%`
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="p-3 bg-[#11111a] rounded-lg border border-amber-900/30 text-xs text-stone-200">
-                      <p className="font-semibold text-amber-300 mb-1">📋 Dictamen del Ojeador:</p>
-                      <p className="text-[11px] text-stone-300 leading-relaxed italic">
-                        "{selectedPlayer.scoutingReportSummary || 'Margen de evolución sujeto a actuaciones destacadas.'}"
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <div className="p-2.5 rounded-lg bg-stone-900/80 border border-stone-800 text-[11px]">
-                        <span className="text-stone-400 block text-[10px] font-bold uppercase">Partidos Destacados</span>
-                        <span className="font-mono font-black text-emerald-400 text-xs mt-0.5 block">
-                          ⭐ {selectedPlayer.standoutMatchesCount || 0} partidos estelares
-                        </span>
-                      </div>
-                      <div className="p-2.5 rounded-lg bg-stone-900/80 border border-stone-800 text-[11px]">
-                        <span className="text-stone-400 block text-[10px] font-bold uppercase">Estado de Desarrollo</span>
-                        <span className="font-bold text-amber-400 text-xs mt-0.5 block">
-                          {(selectedPlayer.standoutMatchesCount || 0) >= 2 ? '🟢 Progreso Desbloqueado' : '⚠️ Requiere destacar'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="text-[10px] text-stone-400 italic bg-stone-900/40 p-2 rounded border border-stone-800/60">
-                      📌 <strong>Regla de Rendimiento:</strong> Los futbolistas solo alcanzarán su potencial máximo si destacan en el campo con regularidad (notas ≥ 7.6, goles, asistencias o figuras del partido). De lo contrario, estancarán su crecimiento.
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3 pt-1">
-                    <p className="text-xs text-stone-300 leading-relaxed">
-                      El potencial máximo de desarrollo de este futbolista se encuentra oculto. Envía a la red de ojeadores para realizar un seguimiento confidencial y descubrir su techo deportivo.
-                    </p>
-                    <button
-                      onClick={() => handleScoutPlayer(selectedPlayer)}
-                      className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 text-stone-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-950/40 transition cursor-pointer"
-                    >
-                      <Search className="h-4 w-4" />
-                      <span>Solicitar Informe de Ojeo ($1,500 USD)</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Player Agent Card */}
-              {(() => {
-                const ag = selectedPlayer.agent || getPlayerAgent(selectedPlayer);
-                return (
-                  <div className="rounded-xl bg-[#171724] p-3.5 border border-stone-800 col-span-2 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div className="text-[10px] font-black uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
-                        <Briefcase className="h-3.5 w-3.5 text-indigo-400" /> Representante del Jugador
-                      </div>
-                      <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${ag.badgeColor}`}>
-                        {ag.personalityLabel}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between pt-1">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-600 to-purple-700 flex items-center justify-center text-white font-black text-xs shadow">
-                          {ag.avatarSeed}
-                        </div>
-                        <div>
-                          <div className="text-xs font-bold text-white">{ag.name}</div>
-                          <div className="text-[11px] text-stone-400">{ag.agencyName}</div>
-                        </div>
-                      </div>
-
-                      <div className="text-right">
-                        <div className="text-[10px] text-stone-400">Comisión Agencia</div>
-                        <div className="text-xs font-bold text-indigo-300">{ag.commissionPct}%</div>
-                      </div>
-                    </div>
-
-                    <div className="p-2.5 bg-[#101018] rounded-lg border border-stone-800 text-[11px] italic text-stone-300 flex items-start gap-2">
-                      <Quote className="w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5" />
-                      <span>"{ag.quote}"</span>
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-
-            {/* Tournament Stats & Disciplinary Status */}
-            {(() => {
-              const pRec = statsMap[selectedPlayer.id];
-              return (
-                <div className="rounded-xl bg-[#171724] p-3.5 border border-stone-800 space-y-2">
-                  <div className="text-[10px] font-black uppercase tracking-wider text-amber-400 flex items-center gap-1">
-                    <Activity className="h-3.5 w-3.5" /> Estadísticas del Torneo Actual
-                  </div>
-                  <div className="grid grid-cols-4 gap-2 text-center text-xs">
-                    <div className="bg-[#101018] p-2 rounded-lg border border-stone-800">
-                      <div className="text-[10px] text-stone-400">Goles ⚽</div>
-                      <div className="font-black text-amber-400 text-sm">{pRec?.goals || 0}</div>
-                    </div>
-                    <div className="bg-[#101018] p-2 rounded-lg border border-stone-800">
-                      <div className="text-[10px] text-stone-400">Asist. 🅰️</div>
-                      <div className="font-black text-emerald-400 text-sm">{pRec?.assists || 0}</div>
-                    </div>
-                    <div className="bg-[#101018] p-2 rounded-lg border border-stone-800">
-                      <div className="text-[10px] text-stone-400">Amarillas 🟨</div>
-                      <div className="font-black text-amber-300 text-sm">{pRec?.yellowCards || 0}</div>
-                    </div>
-                    <div className="bg-[#101018] p-2 rounded-lg border border-stone-800">
-                      <div className="text-[10px] text-stone-400">Rojas 🟥</div>
-                      <div className="font-black text-rose-500 text-sm">{pRec?.redCards || 0}</div>
-                    </div>
-                  </div>
-
-                  {pRec?.isSuspended && (
-                    <div className="p-2 rounded-lg bg-rose-950/60 border border-rose-800/80 text-rose-300 text-xs font-bold flex items-center gap-2 mt-1">
-                      <AlertOctagon className="h-4 w-4 shrink-0 text-rose-500" />
-                      <span>🔴 Suspendido: {pRec.suspensionReason} ({pRec.suspensionRoundsRemaining} jornada/s restante/s)</span>
-                    </div>
-                  )}
-
-                  {pRec?.isInjured && (
-                    <div className="p-2 rounded-lg bg-amber-950/60 border border-amber-800/80 text-amber-300 text-xs font-bold flex items-center gap-2 mt-1">
-                      <ShieldAlert className="h-4 w-4 shrink-0 text-amber-500" />
-                      <span>🚑 Lesionado: {pRec.injuryName} ({pRec.injuryWeeksRemaining} jornada/s fuera)</span>
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Attributes Bars */}
-            <div className="space-y-2.5">
-              <div className="text-xs font-black uppercase text-stone-300 tracking-wider">
-                Desglose de Atributos Tácticos
-              </div>
-
-              <div className="space-y-2 text-xs">
-                <div>
-                  <div className="flex justify-between text-[11px] font-bold text-stone-300 mb-1">
-                    <span>Ritmo / Velocidad</span>
-                    <span className="text-stone-400">{Math.min(99, selectedPlayer.rating + 2)}</span>
-                  </div>
-                  <div className="h-2 rounded-full bg-stone-800 overflow-hidden">
-                    <div className="h-full bg-red-500 rounded-full" style={{ width: `${Math.min(99, selectedPlayer.rating + 2)}%` }}></div>
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex justify-between text-[11px] font-bold text-stone-300 mb-1">
-                    <span>Tiro / Remate</span>
-                    <span className="text-stone-400">{Math.min(99, selectedPlayer.position === 'DEL' ? selectedPlayer.rating + 5 : selectedPlayer.rating - 3)}</span>
-                  </div>
-                  <div className="h-2 rounded-full bg-stone-800 overflow-hidden">
-                    <div className="h-full bg-amber-500 rounded-full" style={{ width: `${Math.min(99, selectedPlayer.position === 'DEL' ? selectedPlayer.rating + 5 : selectedPlayer.rating - 3)}%` }}></div>
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex justify-between text-[11px] font-bold text-stone-300 mb-1">
-                    <span>Pase y Visión de Juego</span>
-                    <span className="text-stone-400">{Math.min(99, selectedPlayer.position === 'MED' ? selectedPlayer.rating + 4 : selectedPlayer.rating)}</span>
-                  </div>
-                  <div className="h-2 rounded-full bg-stone-800 overflow-hidden">
-                    <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${Math.min(99, selectedPlayer.position === 'MED' ? selectedPlayer.rating + 4 : selectedPlayer.rating)}%` }}></div>
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex justify-between text-[11px] font-bold text-stone-300 mb-1">
-                    <span>Defensa / Marca</span>
-                    <span className="text-stone-400">{Math.min(99, selectedPlayer.position === 'DEF' ? selectedPlayer.rating + 6 : selectedPlayer.rating - 8)}</span>
-                  </div>
-                  <div className="h-2 rounded-full bg-stone-800 overflow-hidden">
-                    <div className="h-full bg-blue-500 rounded-full" style={{ width: `${Math.min(99, Math.max(10, selectedPlayer.position === 'DEF' ? selectedPlayer.rating + 6 : selectedPlayer.rating - 8))}%` }}></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Footer Action */}
-            <div className="pt-2 border-t border-stone-800 flex flex-col gap-2">
-              {!selectedPlayer.isLoanedOut && (
-                <div className="grid grid-cols-2 gap-2 w-full">
-                  <button
-                    onClick={() => handleOpenLoan(selectedPlayer)}
-                    className="w-full rounded-xl bg-indigo-950/50 hover:bg-indigo-900/50 border border-indigo-800/50 py-2.5 text-xs font-bold text-indigo-300 transition-colors"
-                  >
-                    Ceder Jugador
-                  </button>
-                  <button
-                    onClick={() => handleOpenSell(selectedPlayer)}
-                    className="w-full rounded-xl bg-rose-950/50 hover:bg-rose-900/50 border border-rose-800/50 py-2.5 text-xs font-bold text-rose-300 transition-colors"
-                  >
-                    Vender (Traspaso)
-                  </button>
-                </div>
-              )}
-              <button
-                onClick={() => setSelectedPlayer(null)}
-                className="w-full rounded-xl bg-stone-800 py-2.5 text-xs font-bold text-white hover:bg-stone-700 transition-colors"
-              >
-                Cerrar Ficha
-              </button>
-            </div>
-          </div>
-        </div>
+        <PlayerProfileModal
+          player={selectedPlayer}
+          onClose={() => setSelectedPlayer(null)}
+          currentClubName={selectedClub.name}
+          leagueId={selectedClub.leagueId}
+          onRenewContract={(p) => setPlayerToRenew(p)}
+          onLoanPlayer={(p) => handleOpenLoan(p)}
+          onSellPlayer={(p) => handleOpenSell(p)}
+        />
       )}
 
       {/* Sell Modal */}

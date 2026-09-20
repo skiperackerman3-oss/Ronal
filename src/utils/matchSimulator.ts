@@ -49,7 +49,8 @@ export function simulateFullMatch(
   match: ScheduledMatch,
   homeRosterParam?: Player[],
   awayRosterParam?: Player[],
-  userClubId: string = ''
+  userClubId: string = '',
+  customRng?: () => number
 ): FullMatchSimulationResult {
   const homeRoster = (homeRosterParam && homeRosterParam.length >= 11)
     ? homeRosterParam
@@ -60,12 +61,12 @@ export function simulateFullMatch(
     : (match.awayTeam ? getCompleteClubRoster(match.awayTeam) : createSyntheticRoster(match.awayTeam?.id || 'away', match.awayTeam?.rating || 60));
 
   // Initialize match state using canonical factory
-  let state = createInitialMatchState(match, homeRoster, awayRoster, userClubId);
+  let state = createInitialMatchState(match, homeRoster, awayRoster, userClubId, customRng);
   state.status = 'PLAYING';
 
   // Run full 90-minute simulation
   for (let minute = 1; minute <= 90; minute++) {
-    state = simulateMatchMinute(state);
+    state = simulateMatchMinute(state, customRng);
 
     // AI tactical substitutions around minute 65 and 75
     if (minute === 65 || minute === 75) {
@@ -87,7 +88,7 @@ export function simulateFullMatch(
   }
 
   // Trigger final whistle transition
-  state = simulateMatchMinute(state);
+  state = simulateMatchMinute(state, customRng);
 
   return {
     homeGoals: state.homeScore,
@@ -103,7 +104,8 @@ export function simulateFullMatch(
 export function simulateQuickScore(
   homeClubOrRating: ClubProfile | number,
   awayClubOrRating: ClubProfile | number,
-  userClubId: string = ''
+  userClubId: string = '',
+  customRng?: () => number
 ): FullMatchSimulationResult {
   let homeTeam: ClubProfile;
   let awayTeam: ClubProfile;
@@ -167,7 +169,7 @@ export function simulateQuickScore(
   }
 
   const dummyMatch: ScheduledMatch = {
-    id: `quick_sim_${homeTeam.id}_vs_${awayTeam.id}_${Date.now()}`,
+    id: `quick_sim_${homeTeam.id}_vs_${awayTeam.id}`,
     leagueId: homeTeam.leagueId || 'league',
     round: 1,
     roundName: 'Jornada 1',
@@ -180,5 +182,5 @@ export function simulateQuickScore(
     status: 'SCHEDULED'
   };
 
-  return simulateFullMatch(dummyMatch, homeRoster, awayRoster, userClubId);
+  return simulateFullMatch(dummyMatch, homeRoster, awayRoster, userClubId, customRng);
 }

@@ -1,9 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { AppView, ScreenId, ClubProfile, GridMenuItem, SeasonHistoryEntry, TournamentType, MatchState, ScheduledMatch } from '../types';
+import { AppView, ScreenId, ClubProfile, GridMenuItem, SeasonHistoryEntry, TournamentType, MatchState, ScheduledMatch, GoalEventRecord, RecordedMatchResult } from '../types';
 import { CENTRAL_CLUBS, GRID_MENU_ITEMS, ALL_TOURNAMENT_RULES, ALL_DATABASE_CLUBS } from '../data/clubs';
 
 import { getTotalSeasonRounds } from '../utils/playoffEngine';
-import { generateLeagueSchedule, generateScore, clearScheduleCache } from '../utils/scheduleGenerator';
+import { generateLeagueSchedule, generateScore, clearScheduleCache, parseMatchDateTimeValue } from '../utils/scheduleGenerator';
+import { calculateLeagueStandings } from '../utils/standingsEngine';
 import { simulateFullMatch } from '../utils/matchSimulator';
 
 // Hash string to 32-bit integer for deterministic seeded randomness
@@ -38,14 +39,24 @@ import {
   RoundFinancialSummary,
   calculateRoundFinances
 } from '../services/financialEngine';
+import {
+  getClubTreasury,
+  getClubFinancialLogs,
+  creditClubTreasury,
+  debitClubTreasury,
+  applyRoundFinances,
+  initializeClubTreasury
+} from '../services/treasuryService';
 import { validateAndSyncAllCompetitionPrizes, PrizeValidationReport } from '../services/prizeValidationEngine';
 import { RoundFinancialSummaryModal } from '../components/common/RoundFinancialSummaryModal';
+import { processMatchRound, recordSingleMatchResult, serializeRecordedResults } from '../services/matchOrchestrator';
+import { processSeasonTransition } from '../services/seasonOrchestrator';
 
-function parseRecordedResults(rawStr: string): Record<string, { homeScore: number; awayScore: number }> {
+function parseRecordedResults(rawStr: string): Record<string, RecordedMatchResult> {
   try {
     const parsed = JSON.parse(rawStr);
     if (parsed && typeof parsed === 'object') {
-      const res: Record<string, { homeScore: number; awayScore: number }> = {};
+      const res: Record<string, RecordedMatchResult> = {};
       Object.keys(parsed).forEach(key => {
         const val = parsed[key];
         if (typeof val === 'string') {
@@ -57,7 +68,8 @@ function parseRecordedResults(rawStr: string): Record<string, { homeScore: numbe
         } else if (val && typeof val === 'object') {
           res[key] = {
             homeScore: typeof val.homeScore === 'number' ? val.homeScore : 0,
-            awayScore: typeof val.awayScore === 'number' ? val.awayScore : 0
+            awayScore: typeof val.awayScore === 'number' ? val.awayScore : 0,
+            goalEvents: Array.isArray(val.goalEvents) ? val.goalEvents : undefined
           };
         }
       });
@@ -65,17 +77,6 @@ function parseRecordedResults(rawStr: string): Record<string, { homeScore: numbe
     }
   } catch {}
   return {};
-}
-
-function serializeRecordedResults(results: Record<string, { homeScore: number; awayScore: number }>): string {
-  const compact: Record<string, string> = {};
-  Object.keys(results).forEach(key => {
-    const r = results[key];
-    if (r) {
-      compact[key] = `${r.homeScore}-${r.awayScore}`;
-    }
-  });
-  return JSON.stringify(compact);
 }
 
 interface NavigationContextType {
@@ -89,8 +90,9 @@ interface NavigationContextType {
   activeScreen: ScreenId;
   setActiveScreen: (screen: ScreenId) => void;
   selectedClub: ClubProfile;
-  setSelectedClub: (club: ClubProfile) => void;
+  setSelectedClub: React.Dispatch<React.SetStateAction<ClubProfile>>;
   allClubs: ClubProfile[];
+  allClubsState: ClubProfile[];
   gridMenuItems: GridMenuItem[];
   openModule: (screenId: ScreenId) => void;
   backToHub: () => void;
@@ -103,7 +105,7 @@ interface NavigationContextType {
   tournamentType: TournamentType;
   seasonHistory: SeasonHistoryEntry[];
   gameSeed: number;
-  recordedResults: Record<string, { homeScore: number; awayScore: number }>;
+  recordedResults: Record<string, RecordedMatchResult>;
   recordMatchResult: (matchId: string, homeScore: number, awayScore: number, matchState?: MatchState) => void;
   getTournamentTitle: (leagueId?: string) => string;
   getNextTournamentTitle: (leagueId?: string) => string;
@@ -129,7 +131,7 @@ interface NavigationContextType {
   advanceRound: (
     maxRoundsLimit?: number,
     nextMatch?: ScheduledMatch,
-    matchResult?: { homeScore: number; awayScore: number },
+    matchResult?: RecordedMatchResult,
     customTicketPriceUSD?: number
   ) => void;
   advanceToNextSeason: (
@@ -149,7 +151,16 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
   const [activeScreen, setActiveScreen] = useState<ScreenId>('plantilla');
   const [selectedClub, setSelectedClub] = useState<ClubProfile>(() => {
     try {
-      return JSON.parse(JSON.stringify(CENTRAL_CLUBS[0]));
+      const savedClubId = localStorage.getItem('cm_saved_club');
+      let base = CENTRAL_CLUBS[0];
+      if (savedClubId) {
+        const found = ALL_DATABASE_CLUBS.find(c => c.id === savedClubId);
+        if (found) base = found;
+      }
+      const cloned = JSON.parse(JSON.stringify(base));
+      const currentTreasury = getClubTreasury(cloned.id, cloned.budgetFormatted);
+      cloned.budgetFormatted = formatMoneyAmount(currentTreasury, cloned.leagueId);
+      return cloned;
     } catch {
       return CENTRAL_CLUBS[0];
     }
@@ -197,36 +208,18 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     const saved = localStorage.getItem('cm_game_seed');
     return saved ? parseInt(saved, 10) : Date.now();
   });
-  const [recordedResults, setRecordedResults] = useState<Record<string, { homeScore: number; awayScore: number }>>(() => {
+  const [recordedResults, setRecordedResults] = useState<Record<string, RecordedMatchResult>>(() => {
     const saved = getItemForCurrentSave('recorded_results');
     return saved ? parseRecordedResults(saved) : {};
   });
 
   // Dynamic Financial Engine State
   const [treasuryBalanceUSD, setTreasuryBalanceUSD] = useState<number>(() => {
-    const saved = getItemForCurrentSave(`treasury_${selectedClub.id}`);
-    if (saved) {
-      const parsed = parseInt(saved, 10);
-      if (!isNaN(parsed)) return parsed;
-    }
-    return parseFormattedCurrency(selectedClub.budgetFormatted);
+    return getClubTreasury(selectedClub.id, selectedClub.budgetFormatted);
   });
 
   const [financialLogs, setFinancialLogs] = useState<FinancialLogEntry[]>(() => {
-    const saved = getItemForCurrentSave(`financial_logs_${selectedClub.id}`);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          const cleaned = parsed.filter((l: any) => !l.description || !l.description.toLowerCase().includes('audit. correccion'));
-          if (cleaned.length !== parsed.length) {
-            setItemForCurrentSave(`financial_logs_${selectedClub.id}`, JSON.stringify(cleaned));
-          }
-          return cleaned;
-        }
-      } catch {}
-    }
-    return [];
+    return getClubFinancialLogs(selectedClub.id);
   });
 
   const [latestRoundSummary, setLatestRoundSummary] = useState<RoundFinancialSummary | null>(null);
@@ -241,78 +234,31 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
       ...prev,
       budgetFormatted: newFormatted
     }));
-    try {
-      setItemForCurrentSave(`treasury_${selectedClub.id}`, newTreasuryUSD.toString());
-    } catch {}
+    setAllClubsState(prev => prev.map(c => c.id === selectedClub.id ? { ...c, budgetFormatted: newFormatted } : c));
   };
 
   const addToTreasury = (amountUSD: number, description: string) => {
-    // Read the absolute latest value from localStorage if available, to avoid stale state in synchronous loops
-    const savedTreasury = getItemForCurrentSave(`treasury_${selectedClub.id}`);
-    const currentBalance = savedTreasury ? parseInt(savedTreasury, 10) : treasuryBalanceUSD;
-    const activeBalance = isNaN(currentBalance) ? treasuryBalanceUSD : currentBalance;
-
-    const rawBalance = activeBalance + amountUSD;
-    const tierLimits = getTierBudgetLimits(selectedClub.leagueId);
-    const stabilization = applyProgressiveAntiInflationTax(rawBalance, tierLimits);
-    const newBalance = stabilization.finalTreasuryUSD;
-    
-    updateClubBudgetState(newBalance);
-
-    const descLower = description.toLowerCase();
-    const category = descLower.includes('patrocinio') || descLower.includes('sponsor') || descLower.includes('marca')
-      ? 'TV y Sponsors'
-      : descLower.includes('premio') || descLower.includes('copa') || descLower.includes('torneo') || descLower.includes('clasific') || descLower.includes('campeón') || descLower.includes('subcampeón') || descLower.includes('fase') || descLower.includes('bonus') || descLower.includes('🏆') || descLower.includes('🥈')
-      ? 'Premios de competición'
-      : descLower.includes('taquilla') || descLower.includes('entradas') || descLower.includes('partido')
-      ? 'Taquilla'
-      : 'Traspaso';
-
-    const logEntry: FinancialLogEntry = {
-      id: `fin_log_${Date.now()}_${Math.random()}`,
+    const result = creditClubTreasury({
+      clubId: selectedClub.id,
+      amountUSD,
+      description,
       round: gameRound,
       date: gameDate,
-      type: 'income',
-      category,
-      description,
-      amountUSD,
-      balanceAfterUSD: newBalance
-    };
-
-    setFinancialLogs(prev => {
-      const logsToAdd = [logEntry];
-      if (stabilization.taxDeductedUSD > 0) {
-        logsToAdd.push({
-          id: `fin_log_${Date.now() + 1}_${Math.random()}`,
-          round: gameRound,
-          date: gameDate,
-          type: 'expense',
-          category: 'Traspaso',
-          description: `⚖️ Impuesto Antinflación / Sostenibilidad Financiera (${stabilization.taxDeductedUSD > 0 ? 'Aplicado' : ''})`,
-          amountUSD: stabilization.taxDeductedUSD,
-          balanceAfterUSD: newBalance
-        });
-      }
-      const updated = [...logsToAdd, ...prev].slice(0, 100);
-      try {
-        setItemForCurrentSave(`financial_logs_${selectedClub.id}`, JSON.stringify(updated));
-      } catch {}
-      return updated;
+      applyAntiInflationTax: true,
+      leagueId: selectedClub.leagueId
     });
 
-    return true;
+    if (result.success) {
+      updateClubBudgetState(result.newBalanceUSD);
+      setFinancialLogs(getClubFinancialLogs(selectedClub.id));
+      return true;
+    }
+    return false;
   };
 
   // Sync treasury balance and logs when active club changes
   useEffect(() => {
-    const savedTreasury = getItemForCurrentSave(`treasury_${selectedClub.id}`);
-    let activeTreasury = parseFormattedCurrency(selectedClub.budgetFormatted);
-    if (savedTreasury) {
-      const parsed = parseInt(savedTreasury, 10);
-      if (!isNaN(parsed)) {
-        activeTreasury = parsed;
-      }
-    }
+    const activeTreasury = getClubTreasury(selectedClub.id, selectedClub.budgetFormatted);
     setTreasuryBalanceUSD(activeTreasury);
     const newFormatted = formatMoneyAmount(activeTreasury, selectedClub.leagueId);
     if (selectedClub.budgetFormatted !== newFormatted) {
@@ -322,16 +268,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
       }));
     }
 
-    const savedLogs = getItemForCurrentSave(`financial_logs_${selectedClub.id}`);
-    if (savedLogs) {
-      try {
-        setFinancialLogs(JSON.parse(savedLogs));
-      } catch {
-        setFinancialLogs([]);
-      }
-    } else {
-      setFinancialLogs([]);
-    }
+    setFinancialLogs(getClubFinancialLogs(selectedClub.id));
 
     // Automatically check and credit any uncredited cup prizes (e.g. participation bonus, match bonuses)
     const gameSeed = localHashString(selectedClub.id);
@@ -347,65 +284,52 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     });
 
     if (hasAwardedAnyPrize) {
-      const freshTreasury = getItemForCurrentSave(`treasury_${selectedClub.id}`);
-      if (freshTreasury) {
-        const p = parseInt(freshTreasury, 10);
-        if (!isNaN(p)) setTreasuryBalanceUSD(p);
-      }
-      const freshLogs = getItemForCurrentSave(`financial_logs_${selectedClub.id}`);
-      if (freshLogs) {
-        try { setFinancialLogs(JSON.parse(freshLogs)); } catch {}
-      }
+      const freshTreasury = getClubTreasury(selectedClub.id);
+      setTreasuryBalanceUSD(freshTreasury);
+      setFinancialLogs(getClubFinancialLogs(selectedClub.id));
     }
   }, [selectedClub.id]);
 
   const runPrizeValidationRoutine = (): PrizeValidationReport => {
     const report = validateAndSyncAllCompetitionPrizes();
-    const savedTreasuryPost = getItemForCurrentSave(`treasury_${selectedClub.id}`);
-    if (savedTreasuryPost) {
-      const val = parseInt(savedTreasuryPost, 10);
-      if (!isNaN(val)) setTreasuryBalanceUSD(val);
-    }
-    const savedLogsPost = getItemForCurrentSave(`financial_logs_${selectedClub.id}`);
-    if (savedLogsPost) {
-      try { setFinancialLogs(JSON.parse(savedLogsPost)); } catch {}
-    }
+    setTreasuryBalanceUSD(getClubTreasury(selectedClub.id));
+    setFinancialLogs(getClubFinancialLogs(selectedClub.id));
     return report;
   };
 
   const deductFromTreasury = (amountUSD: number, description: string): boolean => {
-    // Read the absolute latest value from localStorage if available, to avoid stale state in synchronous loops
-    const savedTreasury = getItemForCurrentSave(`treasury_${selectedClub.id}`);
-    const currentBalance = savedTreasury ? parseInt(savedTreasury, 10) : treasuryBalanceUSD;
-    const activeBalance = isNaN(currentBalance) ? treasuryBalanceUSD : currentBalance;
-
-    const isSale = amountUSD < 0;
-    if (!isSale && activeBalance < amountUSD) {
-      return false; // insufficient funds
+    if (amountUSD < 0) {
+      const result = creditClubTreasury({
+        clubId: selectedClub.id,
+        amountUSD: Math.abs(amountUSD),
+        description,
+        round: gameRound,
+        date: gameDate,
+        applyAntiInflationTax: true,
+        leagueId: selectedClub.leagueId
+      });
+      if (result.success) {
+        updateClubBudgetState(result.newBalanceUSD);
+        setFinancialLogs(getClubFinancialLogs(selectedClub.id));
+        return true;
+      }
+      return false;
     }
-    const newBalance = activeBalance - amountUSD;
-    updateClubBudgetState(newBalance);
 
-    const logEntry: FinancialLogEntry = {
-      id: `fin_log_${Date.now()}_${Math.random()}`,
-      round: gameRound,
-      date: gameDate,
-      type: isSale ? 'income' : 'expense',
-      category: 'Traspaso',
+    const result = debitClubTreasury({
+      clubId: selectedClub.id,
+      amountUSD,
       description,
-      amountUSD: Math.abs(amountUSD),
-      balanceAfterUSD: newBalance
-    };
-
-    setFinancialLogs(prev => {
-      const updated = [logEntry, ...prev].slice(0, 100);
-      try {
-        setItemForCurrentSave(`financial_logs_${selectedClub.id}`, JSON.stringify(updated));
-      } catch {}
-      return updated;
+      round: gameRound,
+      date: gameDate
     });
 
-    return true;
+    if (result.success) {
+      updateClubBudgetState(result.newBalanceUSD);
+      setFinancialLogs(getClubFinancialLogs(selectedClub.id));
+      return true;
+    }
+    return false;
   };
 
   const refreshClubState = () => {
@@ -417,47 +341,11 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
   };
 
   const recordMatchResult = (matchId: string, homeScore: number, awayScore: number, matchState?: MatchState) => {
-    const currentInStorage = getSavedRecordedResults();
-    const updated = { ...currentInStorage, ...recordedResults, [matchId]: { homeScore, awayScore } };
-    setRecordedResults(updated);
-    try {
-      setItemForCurrentSave('recorded_results', serializeRecordedResults(updated));
-    } catch {}
-
-    // If this is a cup match, synchronize with cup tournament engine immediately
-    let targetCupId: string | null = null;
-    if (matchId.includes('cca_') || matchId.includes('copa_centroamericana')) targetCupId = 'copa_centroamericana';
-    else if (matchId.includes('ccc_') || matchId.includes('concacaf_champions')) targetCupId = 'concacaf_champions_cup';
-    else if (matchId.includes('lc_') || matchId.includes('leagues_cup')) targetCupId = 'leagues_cup';
-    else if (matchId.includes('lib_') || matchId.includes('copa_libertadores')) targetCupId = 'copa_libertadores';
-    else if (matchId.includes('ucl_') || matchId.includes('uefa_champions')) targetCupId = 'uefa_champions_league';
-    else if (matchId.includes('nat_cup_') || matchId.includes('cup_match_') || matchId.includes('copa_')) {
-      const natCup = ALL_NATIONAL_CUPS.find(c => c.leagueId === selectedClub.leagueId);
-      targetCupId = natCup ? natCup.id : `copa_${selectedClub.leagueId}`;
-    }
-
-    if (targetCupId) {
-      const res = simulateCupMatch(targetCupId, matchId, gameSeed, selectedClub.id, homeScore, awayScore, matchState);
-      
-      // Update recordedResults state with all results created by simulateCupMatch
-      const freshStorage = getSavedRecordedResults();
-      setRecordedResults(freshStorage);
-
-      if (res.awardedPrizes && res.awardedPrizes.length > 0) {
-        const freshTreasury = getItemForCurrentSave(`treasury_${selectedClub.id}`);
-        if (freshTreasury) {
-          const parsed = parseInt(freshTreasury, 10);
-          if (!isNaN(parsed)) setTreasuryBalanceUSD(parsed);
-        }
-        const freshLogs = getItemForCurrentSave(`financial_logs_${selectedClub.id}`);
-        if (freshLogs) {
-          try { setFinancialLogs(JSON.parse(freshLogs)); } catch {}
-        }
-      }
-    }
-
+    const freshRecorded = recordSingleMatchResult(matchId, homeScore, awayScore, matchState, selectedClub, gameSeed);
+    setRecordedResults(freshRecorded);
+    setTreasuryBalanceUSD(getClubTreasury(selectedClub.id));
+    setFinancialLogs(getClubFinancialLogs(selectedClub.id));
     if (matchState) {
-      recordMatchStats(matchState, allClubsState);
       setLatestCompletedMatchState(matchState);
     }
   };
@@ -519,7 +407,12 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
       if (savedClubId) {
         const found = ALL_DATABASE_CLUBS.find(c => c.id === savedClubId);
         if (found) {
-          setSelectedClub(found);
+          const clubToSet = JSON.parse(JSON.stringify(found));
+          const persistedTreasury = getClubTreasury(clubToSet.id, clubToSet.budgetFormatted);
+          clubToSet.budgetFormatted = formatMoneyAmount(persistedTreasury, clubToSet.leagueId);
+          setSelectedClub(clubToSet);
+          setTreasuryBalanceUSD(persistedTreasury);
+          setFinancialLogs(getClubFinancialLogs(clubToSet.id));
           setHasSavedGame(true);
         }
       }
@@ -614,6 +507,11 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     resetAllCupTournaments(newSeed);
 
     const baseTreasury = parseFormattedCurrency(clubToUse.budgetFormatted);
+    const formattedBudget = formatMoneyAmount(baseTreasury, clubToUse.leagueId);
+    setSelectedClub({
+      ...clubToUse,
+      budgetFormatted: formattedBudget
+    });
     setTreasuryBalanceUSD(baseTreasury);
     setFinancialLogs([]);
     setLatestRoundSummary(null);
@@ -625,11 +523,10 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
       localStorage.setItem('cm_season_year', '2026');
       localStorage.setItem('cm_tournament_type', initialType);
 
+      initializeClubTreasury(clubToUse.id, baseTreasury, true);
       setItemForCurrentSave('game_round', '1');
-      setItemForCurrentSave(`treasury_${clubToUse.id}`, baseTreasury.toString());
       setItemForCurrentSave('season_history', JSON.stringify([]));
       setItemForCurrentSave('recorded_results', JSON.stringify({}));
-      setItemForCurrentSave(`financial_logs_${clubToUse.id}`, JSON.stringify([]));
       setItemForCurrentSave(`payroll_logs_${clubToUse.id}`, JSON.stringify([]));
     } catch {
       // ignore
@@ -661,7 +558,9 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     localStorage.setItem('cm_game_seed', newSeedStr);
     setGameSeed(newSeed);
     resetAllCupTournaments(newSeed);
-    setTreasuryBalanceUSD(parseFormattedCurrency(defaultClub.budgetFormatted));
+    const defaultTreasury = parseFormattedCurrency(defaultClub.budgetFormatted);
+    setTreasuryBalanceUSD(defaultTreasury);
+    initializeClubTreasury(defaultClub.id, defaultTreasury, true);
     setFinancialLogs([]);
     setLatestRoundSummary(null);
     setLatestProgressionReport(null);
@@ -676,154 +575,44 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
   const advanceRound = (
     maxRoundsLimit?: number,
     nextMatch?: ScheduledMatch,
-    matchResult?: { homeScore: number; awayScore: number },
+    matchResult?: RecordedMatchResult,
     customTicketPriceUSD?: number
   ) => {
-    const maxR = maxRoundsLimit || getTotalSeasonRounds(selectedClub.leagueId);
-
-    // Resolve exact match for this club and round if nextMatch was not provided or is invalid
-    let actualMatch = nextMatch;
-    if (!actualMatch || actualMatch.round !== gameRound || (actualMatch.homeTeam.id !== selectedClub.id && actualMatch.awayTeam.id !== selectedClub.id)) {
-      const leagueClubs = ALL_DATABASE_CLUBS.filter(c => c.leagueId === selectedClub.leagueId);
-      const schedule = generateLeagueSchedule(selectedClub.leagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults);
-      actualMatch = schedule.find(m => (m.homeTeam.id === selectedClub.id || m.awayTeam.id === selectedClub.id) && m.round === gameRound);
-    }
-
-    // Resolve match result if available
-    let actualResult = matchResult;
-    let activeMatchState: MatchState | undefined = latestCompletedMatchState;
-    if (!actualResult && actualMatch) {
-      const recorded = recordedResults[actualMatch.id];
-      if (recorded) {
-        actualResult = recorded;
-      } else if (actualMatch.status === 'FINISHED' && actualMatch.homeScore !== undefined && actualMatch.awayScore !== undefined) {
-        actualResult = { homeScore: actualMatch.homeScore, awayScore: actualMatch.awayScore };
-      } else {
-        // Since it's unplayed, generate realistic simulation through CANONICAL Match Engine!
-        const homeRoster = getCompleteClubRoster(actualMatch.homeTeam);
-        const awayRoster = getCompleteClubRoster(actualMatch.awayTeam);
-        const simRes = simulateFullMatch(actualMatch, homeRoster, awayRoster, selectedClub.id);
-        
-        actualResult = { homeScore: simRes.homeGoals, awayScore: simRes.awayGoals };
-        activeMatchState = simRes.matchState;
-        
-        // Record it so it is saved in local storage, stats recorded, and side effects processed!
-        recordMatchResult(actualMatch.id, simRes.homeGoals, simRes.awayGoals, simRes.matchState);
-      }
-    }
-
-    // Process financial impact of the matchday round
-    const summary = calculateRoundFinances(
+    const result = processMatchRound({
       selectedClub,
       gameRound,
+      seasonYear,
+      tournamentType,
+      gameSeed,
       gameDate,
       treasuryBalanceUSD,
-      actualMatch,
-      actualResult,
+      recordedResults,
+      latestCompletedMatchState,
+      maxRoundsLimit,
+      nextMatch,
+      matchResult,
       customTicketPriceUSD
-    );
-
-    updateClubBudgetState(summary.newTreasuryUSD);
-    setLatestRoundSummary(summary);
-    setShowFinancialSummaryModal(true);
-
-    // Record log items
-    const newLogEntries: FinancialLogEntry[] = summary.logItems.map((item, idx) => ({
-      id: `fin_log_${Date.now()}_${idx}`,
-      round: gameRound,
-      date: gameDate,
-      type: item.isIncome ? 'income' : 'expense',
-      category: item.description.includes('Taquilla') ? 'Taquilla' :
-                item.description.includes('Alimentos') ? 'Concesiones' :
-                item.description.includes('TV') ? 'TV y Sponsors' :
-                item.description.includes('Bono') ? 'Bono Partido' :
-                item.description.includes('Plantilla') ? 'Salarios Plantilla' :
-                item.description.includes('Staff') ? 'Salarios Staff' :
-                item.description.includes('Estadio') ? 'Operación Estadio' : 'Logística Viaje',
-      description: item.description,
-      amountUSD: item.amountUSD,
-      balanceAfterUSD: summary.newTreasuryUSD
-    }));
-
-    setFinancialLogs(prev => {
-      const updated = [...newLogEntries, ...prev].slice(0, 100);
-      try {
-        setItemForCurrentSave(`financial_logs_${selectedClub.id}`, JSON.stringify(updated));
-      } catch {}
-      return updated;
     });
 
-    if (summary.payrollDetails && summary.payrollDetails.length > 0) {
-      try {
-        const payrollLog = {
-          date: gameDate,
-          round: gameRound,
-          details: summary.payrollDetails,
-          totalPaid: summary.squadWagesUSD
-        };
-        const existingStr = getItemForCurrentSave(`payroll_logs_${selectedClub.id}`);
-        const existing = existingStr ? JSON.parse(existingStr) : [];
-        const updated = [payrollLog, ...existing].slice(0, 10);
-        setItemForCurrentSave(`payroll_logs_${selectedClub.id}`, JSON.stringify(updated));
-      } catch {}
+    if (result.aborted) {
+      return;
     }
 
-    // Process cup matches simulation and awards for this round across all active cups
-    try {
-      const cupSimResult = simulateCupMatchesForRound(
-        gameRound,
-        gameSeed,
-        selectedClub.id,
-        tournamentType,
-        seasonYear,
-        recordedResults
-      );
-      if (cupSimResult.prizesAwarded && cupSimResult.prizesAwarded.length > 0) {
-        const freshTreasury = getItemForCurrentSave(`treasury_${selectedClub.id}`);
-        if (freshTreasury) {
-          const parsed = parseInt(freshTreasury, 10);
-          if (!isNaN(parsed)) setTreasuryBalanceUSD(parsed);
-        }
-        const freshLogs = getItemForCurrentSave(`financial_logs_${selectedClub.id}`);
-        if (freshLogs) {
-          try { setFinancialLogs(JSON.parse(freshLogs)); } catch {}
-        }
-      }
-    } catch {}
-
-    // Process progression and revaluation of players for all clubs in the league
-    const leagueClubs = ALL_DATABASE_CLUBS.filter(c => c.leagueId === selectedClub.leagueId);
-    let myProgReport: ProgressionReport = { upgrades: [], downgrades: [] };
-    const isHome = actualMatch ? actualMatch.homeTeam.id === selectedClub.id : true;
-    
-    leagueClubs.forEach(club => {
-      if (club.id === selectedClub.id) {
-        myProgReport = simulateMatchdayProgression(
-          club.id,
-          club.leagueId,
-          actualResult,
-          isHome,
-          actualMatch,
-          activeMatchState
-        );
-      } else {
-        simulateMatchdayProgression(club.id, club.leagueId, undefined, false);
-      }
-    });
-    setLatestProgressionReport(myProgReport);
-    setLatestCompletedMatchState(undefined); // Clear for the next round
+    setTreasuryBalanceUSD(result.updatedTreasuryUSD);
+    if (result.roundSummary) {
+      setLatestRoundSummary(result.roundSummary);
+      setShowFinancialSummaryModal(true);
+    }
+    setFinancialLogs(result.financialLogs);
+    setRecordedResults(result.updatedRecordedResults);
+    if (result.progressionReport) {
+      setLatestProgressionReport(result.progressionReport);
+    }
+    setLatestCompletedMatchState(undefined);
     refreshClubState();
 
-    // Advance round
-    setGameRound(prev => {
-      if (prev >= maxR) {
-        return maxR; // Stop at championship round
-      }
-      const nextRound = prev + 1;
-      setItemForCurrentSave('game_round', nextRound.toString());
-      setGameDate(formatDateForRound(nextRound, seasonYear, tournamentType));
-      return nextRound;
-    });
+    setGameRound(result.nextRound);
+    setGameDate(result.nextGameDate);
   };
 
   const advanceToNextSeason = (
@@ -833,226 +622,33 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     leagueName?: string,
     countryFlag?: string
   ) => {
-    const targetLeagueId = leagueId || selectedClub.leagueId;
-    const rules = ALL_TOURNAMENT_RULES[targetLeagueId];
-    const isAperturaClausura = rules?.format === 'apertura_clausura';
+    const result = processSeasonTransition({
+      selectedClub,
+      allClubsState,
+      seasonYear,
+      tournamentType,
+      gameSeed,
+      gameDate,
+      gameRound,
+      recordedResults,
+      seasonHistory,
+      champion,
+      runnerUp,
+      leagueId,
+      leagueName,
+      countryFlag
+    });
 
-    const currentTournTitle = getTournamentTitle(targetLeagueId);
-
-    // 1. Record season champion into history if provided
-    if (champion) {
-      const entry: SeasonHistoryEntry = {
-        id: `season_${seasonYear}_${tournamentType}_${targetLeagueId}`,
-        seasonYear,
-        tournamentType,
-        tournamentName: currentTournTitle,
-        leagueId: targetLeagueId,
-        leagueName: leagueName || selectedClub.leagueName,
-        countryFlag: countryFlag || selectedClub.countryFlag,
-        championId: champion.id,
-        championName: champion.name,
-        championShortName: champion.shortName,
-        championPrimaryColor: champion.primaryColor,
-        runnerUpId: runnerUp?.id || '',
-        runnerUpName: runnerUp?.name || '',
-        userClubId: selectedClub.id,
-        userIsChampion: champion.id === selectedClub.id,
-        dateCompleted: gameDate
-      };
-
-      setSeasonHistory(prev => {
-        const existsIndex = prev.findIndex(h => h.id === entry.id);
-        let updated: SeasonHistoryEntry[];
-        if (existsIndex >= 0) {
-          updated = [...prev];
-          updated[existsIndex] = entry;
-        } else {
-          updated = [...prev, entry];
-        }
-        try {
-          setItemForCurrentSave('season_history', JSON.stringify(updated));
-        } catch {}
-        return updated;
-      });
-
-      // 2. Increment champion's title count
-      setAllClubsState(prevClubs => {
-        const updatedClubs = prevClubs.map(c => {
-          if (c.id === champion.id) {
-            return { ...c, titles: c.titles + 1 };
-          }
-          return c;
-        });
-
-        try {
-          const titlesMap: Record<string, number> = {};
-          updatedClubs.forEach(c => { titlesMap[c.id] = c.titles; });
-          setItemForCurrentSave('club_titles', JSON.stringify(titlesMap));
-        } catch {}
-
-        return updatedClubs;
-      });
-
-      if (selectedClub.id === champion.id) {
-        setSelectedClub(prev => ({ ...prev, titles: prev.titles + 1 }));
-      }
-
-      // Compute final league standings to determine user club's exact position
-      let userPos = 1;
-      let totalTeams = 12;
-      try {
-        const leagueClubs = allClubsState.filter(c => c.leagueId === targetLeagueId);
-        totalTeams = leagueClubs.length || 12;
-        const schedule = generateLeagueSchedule(targetLeagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults);
-        
-        interface TempStandingRow {
-          clubId: string;
-          played: number;
-          gf: number;
-          ga: number;
-          gd: number;
-          points: number;
-        }
-
-        const tableMap = new Map<string, TempStandingRow>();
-        leagueClubs.forEach(c => {
-          tableMap.set(c.id, {
-            clubId: c.id,
-            played: 0,
-            gf: 0,
-            ga: 0,
-            gd: 0,
-            points: 0
-          });
-        });
-
-        schedule.forEach(m => {
-          if (m.competitionType === 'LIGA' && m.status === 'FINISHED' && m.homeScore !== undefined && m.awayScore !== undefined) {
-            const homeRow = tableMap.get(m.homeTeam.id);
-            const awayRow = tableMap.get(m.awayTeam.id);
-
-            if (homeRow && awayRow) {
-              homeRow.played += 1;
-              awayRow.played += 1;
-              homeRow.gf += m.homeScore;
-              homeRow.ga += m.awayScore;
-              homeRow.gd = homeRow.gf - homeRow.ga;
-              awayRow.gf += m.awayScore;
-              awayRow.ga += m.homeScore;
-              awayRow.gd = awayRow.gf - awayRow.ga;
-
-              if (m.homeScore > m.awayScore) {
-                homeRow.points += 3;
-              } else if (m.homeScore < m.awayScore) {
-                awayRow.points += 3;
-              } else {
-                homeRow.points += 1;
-                awayRow.points += 1;
-              }
-            }
-          }
-        });
-
-        const finalStandings = Array.from(tableMap.values()).sort((a, b) => {
-          if (b.points !== a.points) return b.points - a.points;
-          if (b.gd !== a.gd) return b.gd - a.gd;
-          return b.gf - a.gf;
-        });
-
-        const foundIdx = finalStandings.findIndex(row => row.clubId === selectedClub.id);
-        if (foundIdx >= 0) {
-          userPos = foundIdx + 1;
-        }
-      } catch (e) {
-        console.error('Error calculating league standing prize:', e);
-        // Fallback based on champion/runnerUp input
-        if (champion && selectedClub.id === champion.id) userPos = 1;
-        else if (runnerUp && selectedClub.id === runnerUp.id) userPos = 2;
-        else userPos = 6;
-      }
-
-      // Award realistic prize money based on final league position
-      const leagueConfig = LEAGUE_ECONOMIES[targetLeagueId] || LEAGUE_ECONOMIES.guatemala;
-      const maxPrizeMap: Record<string, number> = {
-        elite: 15000000,
-        high: 1500000,
-        mid_international: 120000,
-        central_america_top: 40000,
-        central_america_mid: 20000,
-        semipro: 5000
-      };
-
-      const minPrizeMap: Record<string, number> = {
-        elite: 1000000,
-        high: 100000,
-        mid_international: 10000,
-        central_america_top: 3500,
-        central_america_mid: 2000,
-        semipro: 500
-      };
-
-      const maxPrize = maxPrizeMap[leagueConfig.tierLevel] || 20000;
-      const minPrize = minPrizeMap[leagueConfig.tierLevel] || 2000;
-
-      let prizeUSD = minPrize;
-      if (userPos <= 1) {
-        prizeUSD = maxPrize;
-      } else if (userPos >= totalTeams) {
-        prizeUSD = minPrize;
-      } else {
-        const steps = totalTeams - 1;
-        const currentStep = userPos - 1;
-        const factor = Math.pow((steps - currentStep) / steps, 1.3);
-        prizeUSD = Math.round(minPrize + (maxPrize - minPrize) * factor);
-      }
-
-      const positionSuffix = userPos === 1 ? '1º (Campeón)' : `${userPos}º puesto`;
-      addToTreasury(prizeUSD, `📊 Bono por posición de liga: ${positionSuffix} en ${currentTournTitle}`);
-    }
-
-    // 3. Compute next tournament state
-    let nextYear = seasonYear;
-    let nextType: TournamentType = 'Apertura';
-
-    if (isAperturaClausura) {
-      if (tournamentType === 'Apertura') {
-        nextType = 'Clausura';
-        nextYear = seasonYear; // Torneo Clausura 2027 (since yearOffset +1 is handled in Clausura display)
-      } else {
-        nextType = 'Apertura';
-        nextYear = seasonYear + 1; // Torneo Apertura 2027
-      }
-    } else {
-      nextType = 'Anual';
-      nextYear = seasonYear + 1;
-    }
-
-    setSeasonYear(nextYear);
-    setTournamentType(nextType);
-    setGameRound(1);
-    const newDate = formatDateForRound(1, nextYear, nextType);
-    setGameDate(newDate);
-
-    // 4. Perform clean seasonal reset of match results, player stats, financial logs, and advance sponsorships & player contracts
-    clearScheduleCache();
-    clearRosterMemoryCache();
-    clearCupEngineMemoryCache();
-    setRecordedResults({});
-    resetStoredPlayerStats();
-    resetAllCupTournaments(gameSeed);
-    setFinancialLogs([]);
-    advanceSponsorshipsForNewSeason(selectedClub);
-    advancePlayerContractsForNewSeason(selectedClub);
-
-    try {
-      localStorage.setItem('cm_season_year', nextYear.toString());
-      localStorage.setItem('cm_tournament_type', nextType);
-
-      setItemForCurrentSave('game_round', '1');
-      setItemForCurrentSave('recorded_results', JSON.stringify({}));
-      setItemForCurrentSave(`financial_logs_${selectedClub.id}`, JSON.stringify([]));
-      setItemForCurrentSave(`payroll_logs_${selectedClub.id}`, JSON.stringify([]));
-    } catch {}
+    setSeasonHistory(result.updatedSeasonHistory);
+    setAllClubsState(result.updatedAllClubsState);
+    setSelectedClub(result.updatedSelectedClub);
+    setSeasonYear(result.nextYear);
+    setTournamentType(result.nextType);
+    setGameRound(result.nextRound);
+    setGameDate(result.nextGameDate);
+    setRecordedResults(result.updatedRecordedResults);
+    setFinancialLogs(result.updatedFinancialLogs);
+    setTreasuryBalanceUSD(result.updatedTreasuryUSD);
   };
 
   const dynamicGridMenuItems = React.useMemo(() => {
@@ -1082,7 +678,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
       if (item.id === 'calendario') {
         return {
           ...item,
-          badge: `J${gameRound}`
+          badge: `Sem. ${gameRound}`
         };
       }
       return item;
@@ -1097,6 +693,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     selectedClub,
     setSelectedClub,
     allClubs: allClubsState,
+    allClubsState,
     gridMenuItems: dynamicGridMenuItems,
     viewingLeagueId,
     setViewingLeagueId,

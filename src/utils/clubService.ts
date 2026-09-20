@@ -6,6 +6,7 @@ import { ALL_DATABASE_CLUBS } from '../data/clubs';
 import { isSameTeam } from './cupTournamentEngine';
 import { getTrainingLevelConfig } from './trainingService';
 import { getMedicalLevelConfig } from './medicalService';
+import { getClubFinancialLogs } from '../services/treasuryService';
 
 export interface ClubFacility {
   level: number;
@@ -246,25 +247,22 @@ export function getClubTransactions(club: ClubProfile): FinancialTransaction[] {
   const currentYear = 2026;
 
   // Attempt to load real game logs first
-  const savedLogs = getItemForCurrentSave(`financial_logs_${club.id}`);
-  if (savedLogs) {
-    try {
-      const parsedLogs = JSON.parse(savedLogs);
-      if (Array.isArray(parsedLogs) && parsedLogs.length > 0) {
-        const roster = getCompleteClubRoster(club);
-        return parsedLogs.map((log: any) => {
-          const descLower = (log.description || '').toLowerCase();
-          let mappedType: 'sale' | 'purchase' | 'income' | 'expense' | 'sponsor' | 'affiliate' = log.type === 'income' ? 'income' : 'expense';
-          
-          if (descLower.includes('venta') || descLower.includes('vendido')) {
-            mappedType = 'sale';
-          } else if (descLower.includes('fichaje') || descLower.includes('comprado') || descLower.includes('compra')) {
-            mappedType = 'purchase';
-          } else if (descLower.includes('patrocinio') || descLower.includes('sponsor')) {
-            mappedType = 'sponsor';
-          } else if (descLower.includes('convenio') || descLower.includes('afiliado')) {
-            mappedType = 'affiliate';
-          }
+  const realLogs = getClubFinancialLogs(club.id);
+  if (realLogs && realLogs.length > 0) {
+    const roster = getCompleteClubRoster(club);
+    return realLogs.map((log: any) => {
+      const descLower = (log.description || '').toLowerCase();
+      let mappedType: 'sale' | 'purchase' | 'income' | 'expense' | 'sponsor' | 'affiliate' = log.type === 'income' ? 'income' : 'expense';
+      
+      if (descLower.includes('venta') || descLower.includes('vendido')) {
+        mappedType = 'sale';
+      } else if (descLower.includes('fichaje') || descLower.includes('comprado') || descLower.includes('compra')) {
+        mappedType = 'purchase';
+      } else if (descLower.includes('patrocinio') || descLower.includes('sponsor')) {
+        mappedType = 'sponsor';
+      } else if (descLower.includes('convenio') || descLower.includes('afiliado')) {
+        mappedType = 'affiliate';
+      }
 
           // Try to match player to find rating and avatar
           let playerRating: number | undefined = undefined;
@@ -279,19 +277,17 @@ export function getClubTransactions(club: ClubProfile): FinancialTransaction[] {
           const dateParts = (log.date || '').split(' ');
           const yearVal = parseInt(dateParts[dateParts.length - 1], 10) || currentYear;
 
-          return {
-            id: log.id,
-            seasonYear: yearVal,
-            subject: log.description,
-            type: mappedType,
-            amountUSD: log.type === 'income' ? log.amountUSD : -log.amountUSD,
-            amountFormatted: formatMoneyAmount(log.amountUSD, leagueId),
-            playerAvatarSeed,
-            playerRating
-          };
-        });
-      }
-    } catch {}
+      return {
+        id: log.id,
+        seasonYear: yearVal,
+        subject: log.description,
+        type: mappedType,
+        amountUSD: log.type === 'income' ? log.amountUSD : -log.amountUSD,
+        amountFormatted: formatMoneyAmount(log.amountUSD, leagueId),
+        playerAvatarSeed,
+        playerRating
+      };
+    });
   }
 
   // If no logs exist, return empty array to start strictly from zero and contain only in-game used transactions

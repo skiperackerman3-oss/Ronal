@@ -6,21 +6,10 @@ import { useNavigation } from '../context/NavigationContext';
 import { LEAGUES, ALL_DATABASE_CLUBS } from '../data/clubs';
 import { generateLeagueSchedule } from '../utils/scheduleGenerator';
 import { computePlayoffBracket } from '../utils/playoffEngine';
+import { calculateLeagueStandings } from '../utils/standingsEngine';
 import { PlayoffBracketView } from '../components/common/PlayoffBracketView';
 import { ClubProfile } from '../types';
 import { ensureSeededLeaguePlayerStats } from '../utils/playerStats';
-
-interface StandingRow {
-  club: ClubProfile;
-  played: number;
-  won: number;
-  drawn: number;
-  lost: number;
-  gf: number;
-  ga: number;
-  gd: number;
-  points: number;
-}
 
 export const ClasificacionPage: React.FC = () => {
   const { selectedClub, gameRound, seasonYear, tournamentType, gameSeed, getTournamentTitle, recordedResults, viewingLeagueId, setViewingClubId, setActiveScreen, inspectClub } = useNavigation();
@@ -54,88 +43,43 @@ export const ClasificacionPage: React.FC = () => {
 
   // Top scorers (Bota de Oro)
   const topScorers = useMemo(() => {
-    return [...leaguePlayerStats].sort((a, b) => b.goals - a.goals || b.rating - a.rating).slice(0, 10);
+    return [...leaguePlayerStats].sort((a, b) => {
+      const gA = a.competitions?.LIGA?.goals ?? a.goals ?? 0;
+      const gB = b.competitions?.LIGA?.goals ?? b.goals ?? 0;
+      return gB - gA || b.rating - a.rating;
+    }).slice(0, 10);
   }, [leaguePlayerStats]);
 
   // Top assists
   const topAssists = useMemo(() => {
-    return [...leaguePlayerStats].sort((a, b) => b.assists - a.assists || b.rating - a.rating).slice(0, 10);
+    return [...leaguePlayerStats].sort((a, b) => {
+      const asA = a.competitions?.LIGA?.assists ?? a.assists ?? 0;
+      const asB = b.competitions?.LIGA?.assists ?? b.assists ?? 0;
+      return asB - asA || b.rating - a.rating;
+    }).slice(0, 10);
   }, [leaguePlayerStats]);
 
   // MVP Candidates
   const mvpCandidates = useMemo(() => {
-    return [...leaguePlayerStats].sort((a, b) => (b.goals * 3 + b.assists * 2 + b.rating) - (a.goals * 3 + a.assists * 2 + a.rating)).slice(0, 10);
+    return [...leaguePlayerStats].sort((a, b) => {
+      const gA = a.competitions?.LIGA?.goals ?? a.goals ?? 0;
+      const gB = b.competitions?.LIGA?.goals ?? b.goals ?? 0;
+      const asA = a.competitions?.LIGA?.assists ?? a.assists ?? 0;
+      const asB = b.competitions?.LIGA?.assists ?? b.assists ?? 0;
+      const valA = gA * 3 + asA * 2 + a.rating;
+      const valB = gB * 3 + asB * 2 + b.rating;
+      return valB - valA;
+    }).slice(0, 10);
   }, [leaguePlayerStats]);
 
   // Generate schedule for this league up to current gameRound
   const schedule = useMemo(() => {
-    return generateLeagueSchedule(activeLeagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults);
-  }, [activeLeagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults]);
+    return generateLeagueSchedule(activeLeagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults, selectedClub?.id);
+  }, [activeLeagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults, selectedClub?.id]);
 
   // Compute standings table based on finished league matches in schedule
   const standings = useMemo(() => {
-    const tableMap = new Map<string, StandingRow>();
-
-    leagueClubs.forEach(c => {
-      tableMap.set(c.id, {
-        club: c,
-        played: 0,
-        won: 0,
-        drawn: 0,
-        lost: 0,
-        gf: 0,
-        ga: 0,
-        gd: 0,
-        points: 0
-      });
-    });
-
-    // Process finished league matches
-    schedule.forEach(m => {
-      if (m.competitionType === 'LIGA' && m.status === 'FINISHED' && m.homeScore !== undefined && m.awayScore !== undefined) {
-        const homeRow = tableMap.get(m.homeTeam.id);
-        const awayRow = tableMap.get(m.awayTeam.id);
-
-        if (homeRow && awayRow) {
-          homeRow.played += 1;
-          awayRow.played += 1;
-
-          homeRow.gf += m.homeScore;
-          homeRow.ga += m.awayScore;
-          homeRow.gd = homeRow.gf - homeRow.ga;
-
-          awayRow.gf += m.awayScore;
-          awayRow.ga += m.homeScore;
-          awayRow.gd = awayRow.gf - awayRow.ga;
-
-          if (m.homeScore > m.awayScore) {
-            homeRow.won += 1;
-            homeRow.points += 3;
-            awayRow.lost += 1;
-          } else if (m.homeScore < m.awayScore) {
-            awayRow.won += 1;
-            awayRow.points += 3;
-            homeRow.lost += 1;
-          } else {
-            homeRow.drawn += 1;
-            homeRow.points += 1;
-            awayRow.drawn += 1;
-            awayRow.points += 1;
-          }
-        }
-      }
-    });
-
-    // Convert map to array and sort
-    const rows = Array.from(tableMap.values());
-    rows.sort((a, b) => {
-      if (b.points !== a.points) return b.points - a.points;
-      if (b.gd !== a.gd) return b.gd - a.gd;
-      if (b.gf !== a.gf) return b.gf - a.gf;
-      return b.club.rating - a.club.rating;
-    });
-
-    return rows;
+    return calculateLeagueStandings(leagueClubs, schedule);
   }, [leagueClubs, schedule]);
 
   // Compute Liguilla Bracket and Playoffs Data
@@ -145,6 +89,8 @@ export const ClasificacionPage: React.FC = () => {
 
   const userRowIndex = standings.findIndex(s => s.club.id === selectedClub.id);
   const userPosition = userRowIndex !== -1 ? userRowIndex + 1 : '-';
+  const userRow = standings.find(s => s.club.id === selectedClub.id);
+  const userMatchesPlayed = userRow?.played ?? 0;
   const isPlayingInThisLeague = selectedClub.leagueId === activeLeagueId;
 
   return (
@@ -228,25 +174,29 @@ export const ClasificacionPage: React.FC = () => {
             </div>
 
             <div className="space-y-2">
-              {topScorers.map((p, idx) => (
-                <div 
-                  key={p.playerId}
-                  onClick={() => handleClubClick(p.clubId)}
-                  className="p-2.5 rounded-xl bg-[#171722] border border-stone-800 flex items-center justify-between text-xs cursor-pointer hover:border-red-500/50 transition-colors"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-mono font-black text-amber-400 w-5 text-center">{idx + 1}º</span>
-                    <div>
-                      <div className="font-bold text-white">{p.playerName}</div>
-                      <div className="text-[10px] text-stone-400">{p.clubFlag} {p.clubName} • {p.position}</div>
+              {topScorers.map((p, idx) => {
+                const gL = p.competitions?.LIGA?.goals ?? p.goals ?? 0;
+                const mL = p.competitions?.LIGA?.matchesPlayed ?? p.matchesPlayed ?? 0;
+                return (
+                  <div 
+                    key={p.playerId}
+                    onClick={() => handleClubClick(p.clubId)}
+                    className="p-2.5 rounded-xl bg-[#171722] border border-stone-800 flex items-center justify-between text-xs cursor-pointer hover:border-red-500/50 transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-mono font-black text-amber-400 w-5 text-center">{idx + 1}º</span>
+                      <div>
+                        <div className="font-bold text-white">{p.playerName}</div>
+                        <div className="text-[10px] text-stone-400">{p.clubFlag} {p.clubName} • {p.position}</div>
+                      </div>
+                    </div>
+                    <div className="text-right font-mono">
+                      <div className="font-black text-amber-400 text-sm">{gL} goles</div>
+                      <div className="text-[10px] text-stone-500">{mL} partidos</div>
                     </div>
                   </div>
-                  <div className="text-right font-mono">
-                    <div className="font-black text-amber-400 text-sm">{p.goals} goles</div>
-                    <div className="text-[10px] text-stone-500">{p.matchesPlayed} partidos</div>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -261,25 +211,29 @@ export const ClasificacionPage: React.FC = () => {
             </div>
 
             <div className="space-y-2">
-              {topAssists.map((p, idx) => (
-                <div 
-                  key={p.playerId}
-                  onClick={() => handleClubClick(p.clubId)}
-                  className="p-2.5 rounded-xl bg-[#171722] border border-stone-800 flex items-center justify-between text-xs cursor-pointer hover:border-red-500/50 transition-colors"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-mono font-black text-emerald-400 w-5 text-center">{idx + 1}º</span>
-                    <div>
-                      <div className="font-bold text-white">{p.playerName}</div>
-                      <div className="text-[10px] text-stone-400">{p.clubFlag} {p.clubName} • {p.position}</div>
+              {topAssists.map((p, idx) => {
+                const aL = p.competitions?.LIGA?.assists ?? p.assists ?? 0;
+                const mL = p.competitions?.LIGA?.matchesPlayed ?? p.matchesPlayed ?? 0;
+                return (
+                  <div 
+                    key={p.playerId}
+                    onClick={() => handleClubClick(p.clubId)}
+                    className="p-2.5 rounded-xl bg-[#171722] border border-stone-800 flex items-center justify-between text-xs cursor-pointer hover:border-red-500/50 transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-mono font-black text-emerald-400 w-5 text-center">{idx + 1}º</span>
+                      <div>
+                        <div className="font-bold text-white">{p.playerName}</div>
+                        <div className="text-[10px] text-stone-400">{p.clubFlag} {p.clubName} • {p.position}</div>
+                      </div>
+                    </div>
+                    <div className="text-right font-mono">
+                      <div className="font-black text-emerald-400 text-sm">{aL} asist.</div>
+                      <div className="text-[10px] text-stone-500">{mL} partidos</div>
                     </div>
                   </div>
-                  <div className="text-right font-mono">
-                    <div className="font-black text-emerald-400 text-sm">{p.assists} asist.</div>
-                    <div className="text-[10px] text-stone-500">{p.matchesPlayed} partidos</div>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
@@ -296,33 +250,38 @@ export const ClasificacionPage: React.FC = () => {
           </div>
 
           <div className="space-y-2.5">
-            {mvpCandidates.map((p, idx) => (
-              <div 
-                key={p.playerId}
-                className="p-3 rounded-xl bg-[#171724] border border-stone-800/80 flex items-center justify-between text-xs"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-amber-500 to-amber-300 text-stone-950 font-black text-sm flex items-center justify-center shadow-md">
-                    #{idx + 1}
+            {mvpCandidates.map((p, idx) => {
+              const gL = p.competitions?.LIGA?.goals ?? p.goals ?? 0;
+              const aL = p.competitions?.LIGA?.assists ?? p.assists ?? 0;
+              const pts = gL * 3 + aL * 2 + p.rating;
+              return (
+                <div 
+                  key={p.playerId}
+                  className="p-3 rounded-xl bg-[#171724] border border-stone-800/80 flex items-center justify-between text-xs"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-amber-500 to-amber-300 text-stone-950 font-black text-sm flex items-center justify-center shadow-md">
+                      #{idx + 1}
+                    </div>
+                    <div>
+                      <div className="font-black text-white text-sm">{p.playerName}</div>
+                      <div className="text-[11px] text-stone-400">{p.clubFlag} {p.clubName} • <span className="text-amber-300 font-bold">{p.rating} OVR</span></div>
+                    </div>
                   </div>
-                  <div>
-                    <div className="font-black text-white text-sm">{p.playerName}</div>
-                    <div className="text-[11px] text-stone-400">{p.clubFlag} {p.clubName} • <span className="text-amber-300 font-bold">{p.rating} OVR</span></div>
-                  </div>
-                </div>
 
-                <div className="flex items-center gap-4 text-right">
-                  <div>
-                    <div className="text-[10px] text-stone-400">Contribuciones</div>
-                    <div className="font-mono font-bold text-white">⚽ {p.goals} G | 🅰️ {p.assists} A</div>
-                  </div>
-                  <div className="bg-[#101018] px-3 py-1.5 rounded-xl border border-stone-800">
-                    <div className="text-[9px] text-stone-500 uppercase font-bold">Puntaje MVP</div>
-                    <div className="font-mono font-black text-amber-400 text-sm">{(p.goals * 3 + p.assists * 2 + p.rating).toFixed(0)} Pts</div>
+                  <div className="flex items-center gap-4 text-right">
+                    <div>
+                      <div className="text-[10px] text-stone-400">Contribuciones</div>
+                      <div className="font-mono font-bold text-white">⚽ {gL} G | 🅰️ {aL} A</div>
+                    </div>
+                    <div className="bg-[#101018] px-3 py-1.5 rounded-xl border border-stone-800">
+                      <div className="text-[9px] text-stone-500 uppercase font-bold">Puntaje MVP</div>
+                      <div className="font-mono font-black text-amber-400 text-sm">{pts.toFixed(0)} Pts</div>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       ) : (
@@ -367,7 +326,7 @@ export const ClasificacionPage: React.FC = () => {
                 </p>
                 <p className="text-xs text-stone-400 mt-1">
                   {isPlayingInThisLeague
-                    ? `Puesto ${userPosition} de ${standings.length} en la jornada ${gameRound}.`
+                    ? `Puesto ${userPosition} de ${standings.length} (${userMatchesPlayed} ${userMatchesPlayed === 1 ? 'partido disputado' : 'partidos disputados'}).`
                     : `Líder de la liga en ${currentLeagueInfo.country}.`}
                 </p>
               </div>
@@ -378,15 +337,15 @@ export const ClasificacionPage: React.FC = () => {
               title="Rendimiento de Temporada"
               iconName="Activity"
               description="Efectividad en la tabla"
-              statusBadge={`Jornada ${gameRound}`}
+              statusBadge={userMatchesPlayed === 0 ? 'Inicio de Temporada' : `${userMatchesPlayed} ${userMatchesPlayed === 1 ? 'Jornada Jugada' : 'Jornadas Jugadas'}`}
             >
               <div className="rounded-xl border border-dashed border-stone-800 bg-[#111118] p-5 text-center">
                 <Activity className="mx-auto h-8 w-8 text-emerald-400/80 mb-2" />
                 <p className="text-sm font-black text-white">
-                  {gameRound === 1 ? 'Inicio de Temporada' : `${standings.find(s => s.club.id === selectedClub.id)?.points || 0} Puntos`}
+                  {userMatchesPlayed === 0 ? 'Inicio de Temporada' : `${userRow?.points || 0} Puntos`}
                 </p>
                 <p className="text-xs text-stone-400 mt-1">
-                  {gameRound === 1 ? 'Todos los equipos arrancan en la Fecha 1 con 0 Pts.' : `Efectividad tras disputar ${gameRound - 1} jornadas.`}
+                  {userMatchesPlayed === 0 ? 'Todos los equipos arrancan en la Fecha 1 con 0 Pts.' : `Efectividad tras disputar ${userMatchesPlayed} ${userMatchesPlayed === 1 ? 'jornada' : 'jornadas'}.`}
                 </p>
               </div>
             </ModulePlaceholder>
@@ -417,7 +376,7 @@ export const ClasificacionPage: React.FC = () => {
                   <span>Tabla de Posiciones - {currentLeagueInfo.name}</span>
                 </h3>
                 <p className="text-xs text-stone-400">
-                  {gameRound === 1 ? 'Temporada recién iniciada • Fecha 1' : `Clasificación tras ${gameRound - 1} jornadas disputadas`}
+                  {userMatchesPlayed === 0 ? 'Temporada recién iniciada • Fecha 1' : `Clasificación tras ${userMatchesPlayed} ${userMatchesPlayed === 1 ? 'jornada disputada' : 'jornadas disputadas'}`}
                 </p>
               </div>
               <div className="flex items-center gap-2 text-[10px]">

@@ -10,13 +10,15 @@ import {
   NationalCupInfo,
   InternationalCompetition,
   MatchState,
-  ScheduledMatch
+  ScheduledMatch,
+  RecordedMatchResult,
+  GoalEventRecord
 } from '../types';
 import { ALL_DATABASE_CLUBS, ALL_NATIONAL_CUPS, ALL_INTERNATIONAL_COMPETITIONS, LEAGUES } from '../data/clubs';
-import { getCompleteClubRoster, calculateStartingXIOvr } from './players';
+import { getCompleteClubRoster, calculateStartingXIOvr, resolveStartingXI } from './players';
 import { generateScore } from './scheduleGenerator';
 import { simulateFullMatch } from './matchSimulator';
-import { recordMatchStats } from './playerStats';
+import { recordMatchStats, getTopScorers } from './playerStats';
 import { getItemForCurrentSave, setItemForCurrentSave, removeItemForCurrentSave } from './saveManager';
 import {
   buildCopaCentroamericanaInitialState,
@@ -26,6 +28,25 @@ import {
   updateCopaCentroamericanaQualifiersRank,
   COPA_CENTROAMERICANA_CONFIG
 } from '../competitions/Internacionales/Concacaf/CopaCentroamericana';
+
+export function determineCompetitionType(cupId: string): 'COPA_NACIONAL' | 'INTERNACIONAL' {
+  if (!cupId) return 'COPA_NACIONAL';
+  if (cupId.startsWith('cca_group_')) {
+    return 'INTERNACIONAL';
+  }
+  const isInternational = ALL_INTERNATIONAL_COMPETITIONS.some(c => c.id === cupId);
+  if (isInternational) {
+    return 'INTERNACIONAL';
+  }
+  const isNational = ALL_NATIONAL_CUPS.some(c => c.id === cupId);
+  if (isNational) {
+    return 'COPA_NACIONAL';
+  }
+  if (cupId.includes('centroamericana') || cupId.includes('champions_cup') || cupId.includes('libertadores') || cupId.includes('champions_league') || cupId.includes('europa_league') || cupId.includes('sudamericana') || cupId.includes('leagues_cup') || cupId.includes('club_world_cup') || cupId.includes('cca_')) {
+    return 'INTERNACIONAL';
+  }
+  return 'COPA_NACIONAL';
+}
 
 // In-Memory Cache for ultra-fast UI rendering without LocalStorage thrashing
 const stateMemoryCache: Record<string, DynamicCupTournamentState> = {};
@@ -67,7 +88,7 @@ export function clearCupEngineMemoryCache() {
   findClubCache.clear();
 }
 
-export function getSavedRecordedResults(): Record<string, { homeScore: number; awayScore: number }> {
+export function getSavedRecordedResults(): Record<string, RecordedMatchResult> {
   try {
     const raw = getItemForCurrentSave('recorded_results') || '';
     if (recordedResultsCache && recordedResultsCache.raw === raw) {
@@ -82,7 +103,7 @@ export function getSavedRecordedResults(): Record<string, { homeScore: number; a
       recordedResultsCache = { raw, parsed: {} };
       return {};
     }
-    const res: Record<string, { homeScore: number; awayScore: number }> = {};
+    const res: Record<string, RecordedMatchResult> = {};
     Object.keys(parsed).forEach(key => {
       const val = parsed[key];
       if (typeof val === 'string') {
@@ -94,7 +115,8 @@ export function getSavedRecordedResults(): Record<string, { homeScore: number; a
       } else if (val && typeof val === 'object' && 'homeScore' in val && 'awayScore' in val) {
         res[key] = {
           homeScore: Number((val as any).homeScore) || 0,
-          awayScore: Number((val as any).awayScore) || 0
+          awayScore: Number((val as any).awayScore) || 0,
+          goalEvents: Array.isArray((val as any).goalEvents) ? (val as any).goalEvents : undefined
         };
       }
     });
@@ -106,13 +128,21 @@ export function getSavedRecordedResults(): Record<string, { homeScore: number; a
   }
 }
 
-export function saveSavedRecordedResults(results: Record<string, { homeScore: number; awayScore: number }>): void {
+export function saveSavedRecordedResults(results: Record<string, RecordedMatchResult>): void {
   try {
-    const compact: Record<string, string> = {};
+    const compact: Record<string, any> = {};
     Object.keys(results).forEach(key => {
       const item = results[key];
       if (item && typeof item === 'object') {
-        compact[key] = `${item.homeScore}-${item.awayScore}`;
+        if (item.goalEvents && item.goalEvents.length > 0) {
+          compact[key] = {
+            homeScore: item.homeScore,
+            awayScore: item.awayScore,
+            goalEvents: item.goalEvents
+          };
+        } else {
+          compact[key] = `${item.homeScore}-${item.awayScore}`;
+        }
       }
     });
     const serialized = JSON.stringify(compact);
@@ -1208,6 +1238,7 @@ export function getSingleCupStateFromStorage(cupId: string, gameSeed: number = 0
         if (!Array.isArray(state.awardedUserPrizes)) {
           state.awardedUserPrizes = [];
         }
+        populateCupTopScorersFromCentralStats(state);
       }
       stateMemoryCache[cupId] = state;
       return state;
@@ -1217,6 +1248,7 @@ export function getSingleCupStateFromStorage(cupId: string, gameSeed: number = 0
   inProgressBuildingCup[cupId] = true;
   try {
     const state = buildInitialCupTournamentState(cupId, gameSeed);
+    populateCupTopScorersFromCentralStats(state);
     stateMemoryCache[cupId] = state;
     return state;
   } finally {
@@ -1537,42 +1569,56 @@ export function recalculateCupGroupStandings(state: DynamicCupTournamentState) {
 }
 
 // -----------------------------------------------------------------------------
-// TOP SCORER ACCUMULATOR
+// TOP SCORER DERIVATION FROM CENTRAL PLAYER STATS
 // -----------------------------------------------------------------------------
 
-function updateTopScorer(
-  scorersList: CompetitionTopScorer[],
-  playerName: string,
-  teamName: string,
-  teamFlag: string,
-  position: string = 'DEL',
-  isPenalty: boolean = false
-) {
-  let existing = scorersList.find(s => s.name.toLowerCase() === playerName.toLowerCase() && s.teamName.toLowerCase() === teamName.toLowerCase());
-  if (!existing) {
-    existing = {
-      pos: scorersList.length + 1,
-      name: playerName,
-      teamName,
-      teamFlag,
-      position,
-      goals: 0,
-      matches: 1,
-      assists: 0,
-      penalties: 0
-    };
-    scorersList.push(existing);
+export function populateCupTopScorersFromCentralStats(state: DynamicCupTournamentState): void {
+  if (!state) return;
+  const compType = determineCompetitionType(state.id);
+  const participantNames: string[] = [];
+
+  if (state.groups) {
+    state.groups.forEach(g => {
+      if (g.teams) {
+        g.teams.forEach(s => {
+          if (s.teamName) participantNames.push(s.teamName);
+        });
+      }
+    });
+  }
+  if (state.fixtureMatches) {
+    state.fixtureMatches.forEach(m => {
+      if (m.homeTeamName) participantNames.push(m.homeTeamName);
+      if (m.awayTeamName) participantNames.push(m.awayTeamName);
+    });
+  }
+  if (state.bracket) {
+    state.bracket.forEach(r => {
+      r.matches.forEach(m => {
+        if (m.homeTeamName) participantNames.push(m.homeTeamName);
+        if (m.awayTeamName) participantNames.push(m.awayTeamName);
+      });
+    });
   }
 
-  existing.goals += 1;
-  if (isPenalty) {
-    existing.penalties = (existing.penalties || 0) + 1;
-  }
+  const clubIds = ALL_DATABASE_CLUBS
+    .filter(c => participantNames.some(pName => isSameTeam(c.name, pName)))
+    .map(c => c.id);
 
-  scorersList.sort((a, b) => b.goals - a.goals || (b.assists || 0) - (a.assists || 0) || a.matches - b.matches);
-  scorersList.forEach((s, idx) => {
-    s.pos = idx + 1;
-  });
+  const uniqueIds = Array.from(new Set(clubIds));
+  const topRecords = getTopScorers(compType, uniqueIds.length > 0 ? uniqueIds : undefined, 15);
+
+  state.topScorers = topRecords.map((rec, idx) => ({
+    pos: idx + 1,
+    name: rec.playerName,
+    teamName: rec.clubName,
+    teamFlag: rec.clubFlag,
+    position: rec.position,
+    goals: rec.goals,
+    matches: rec.matchesPlayed,
+    assists: rec.assists,
+    penalties: 0,
+  }));
 }
 
 // Helper to sort Copa Centroamericana qualified teams into official Rank 1 - 6 seeding positions
@@ -2133,7 +2179,7 @@ export function simulateCupMatch(
 
   const getXIOvr = (roster: typeof homeRoster, defaultRating: number) => {
     if (roster && roster.length >= 11) {
-      return calculateStartingXIOvr(roster);
+      return calculateStartingXIOvr(resolveStartingXI(roster));
     }
     return defaultRating;
   };
@@ -2165,7 +2211,7 @@ export function simulateCupMatch(
         homeTeam: homeClub || { id: 'home', name: homeTeamName, rating: homeRating, leagueId: 'cup', leagueName: 'Copa', alias: 'LOC', shortName: 'LOC', country: 'Local', countryFlag: homeTeamFlag, department: '', city: '', stadium: 'Estadio Local', stadiumCapacity: '15000', budgetFormatted: '$1M', wageBudgetFormatted: '$50k', primaryColor: '#1e3a8a', secondaryColor: '#ffffff', titles: 0, realReferenceHint: '' },
         awayTeam: awayClub || { id: 'away', name: awayTeamName, rating: awayRating, leagueId: 'cup', leagueName: 'Copa', alias: 'VIS', shortName: 'VIS', country: 'Visitante', countryFlag: awayTeamFlag, department: '', city: '', stadium: 'Estadio Visitante', stadiumCapacity: '15000', budgetFormatted: '$1M', wageBudgetFormatted: '$50k', primaryColor: '#b91c1c', secondaryColor: '#ffffff', titles: 0, realReferenceHint: '' },
         stadium: fixture?.stadium || homeClub?.stadium || 'Estadio',
-        competitionType: cupId.includes('copa_') || cupId.includes('cca_') ? 'INTERNACIONAL' : 'COPA_NACIONAL',
+        competitionType: determineCompetitionType(cupId),
         competitionName: state.name || 'Copa',
         status: 'SCHEDULED'
       };
@@ -2199,9 +2245,7 @@ export function simulateCupMatch(
       const sName = e.scorer ? e.scorer.name : (isHomeGoal ? getScorerFromRoster(homeRoster, homeTeamName) : getScorerFromRoster(awayRoster, awayTeamName));
       const isPen = e.description?.toLowerCase().includes('penal') || false;
       const tName = isHomeGoal ? homeTeamName : awayTeamName;
-      const tFlag = isHomeGoal ? homeTeamFlag : awayTeamFlag;
       goalEvents.push({ scorerName: sName, teamName: tName, isPenalty: isPen });
-      updateTopScorer(state.topScorers, sName, tName, tFlag, e.scorer?.position || 'DEL', isPen);
     });
   } else {
     // Home Goals fallback
@@ -2209,7 +2253,6 @@ export function simulateCupMatch(
       const scorerName = getScorerFromRoster(homeRoster, homeTeamName);
       const isPen = rng() < 0.15;
       goalEvents.push({ scorerName, teamName: homeTeamName, isPenalty: isPen });
-      updateTopScorer(state.topScorers, scorerName, homeTeamName, homeTeamFlag, 'DEL', isPen);
     }
 
     // Away Goals fallback
@@ -2217,17 +2260,35 @@ export function simulateCupMatch(
       const scorerName = getScorerFromRoster(awayRoster, awayTeamName);
       const isPen = rng() < 0.15;
       goalEvents.push({ scorerName, teamName: awayTeamName, isPenalty: isPen });
-      updateTopScorer(state.topScorers, scorerName, awayTeamName, awayTeamFlag, 'DEL', isPen);
     }
   }
 
   // Get saved recorded results
   const currentRecorded = getSavedRecordedResults();
-  currentRecorded[matchId] = { homeScore, awayScore };
+  const extractedGoalEvents: GoalEventRecord[] | undefined = matchState
+    ? matchState.events
+        .filter(e => e.type === 'goal')
+        .map(e => ({
+          minute: e.minute,
+          team: e.team,
+          scorerId: e.scorer?.id,
+          scorerName: e.scorer?.name || 'Jugador',
+          assistId: e.assist?.id,
+          assistName: e.assist?.name
+        }))
+    : undefined;
+
+  const matchRecordEntry: RecordedMatchResult = {
+    homeScore,
+    awayScore,
+    ...(extractedGoalEvents && extractedGoalEvents.length > 0 ? { goalEvents: extractedGoalEvents } : {})
+  };
+
+  currentRecorded[matchId] = matchRecordEntry;
   if (matchId.startsWith('fx_')) {
-    currentRecorded[matchId.replace('fx_', '')] = { homeScore, awayScore };
+    currentRecorded[matchId.replace('fx_', '')] = matchRecordEntry;
   } else {
-    currentRecorded[`fx_${matchId}`] = { homeScore, awayScore };
+    currentRecorded[`fx_${matchId}`] = matchRecordEntry;
   }
 
   // Update Fixture Match
@@ -2338,7 +2399,7 @@ export function simulateCupMatch(
               homeTeam: sHClub || { id: 'home', name: siblingFix.homeTeamName, rating: 60, leagueId: 'cup', leagueName: 'Copa', alias: 'LOC', shortName: 'LOC', country: 'Local', countryFlag: siblingFix.homeTeamFlag, department: '', city: '', stadium: 'Estadio', stadiumCapacity: '15000', budgetFormatted: '$1M', wageBudgetFormatted: '$50k', primaryColor: '#1e3a8a', secondaryColor: '#ffffff', titles: 0, realReferenceHint: '' },
               awayTeam: sAClub || { id: 'away', name: siblingFix.awayTeamName, rating: 60, leagueId: 'cup', leagueName: 'Copa', alias: 'VIS', shortName: 'VIS', country: 'Visitante', countryFlag: siblingFix.awayTeamFlag, department: '', city: '', stadium: 'Estadio', stadiumCapacity: '15000', budgetFormatted: '$1M', wageBudgetFormatted: '$50k', primaryColor: '#b91c1c', secondaryColor: '#ffffff', titles: 0, realReferenceHint: '' },
               stadium: siblingFix.stadium || sHClub?.stadium || 'Estadio',
-              competitionType: cupId.includes('copa_') || cupId.includes('cca_') ? 'INTERNACIONAL' : 'COPA_NACIONAL',
+              competitionType: determineCompetitionType(cupId),
               competitionName: state.name || 'Copa',
               status: 'SCHEDULED'
             };
@@ -2351,11 +2412,29 @@ export function simulateCupMatch(
             siblingFix.status = 'FINISHED';
             siblingFix.homeScore = sHScore;
             siblingFix.awayScore = sAScore;
-            currentRecorded[siblingFix.id] = { homeScore: sHScore, awayScore: sAScore };
+
+            const sibGoalEvents: GoalEventRecord[] = sibSim.matchState.events
+              .filter(e => e.type === 'goal')
+              .map(e => ({
+                minute: e.minute,
+                team: e.team,
+                scorerId: e.scorer?.id,
+                scorerName: e.scorer?.name || 'Jugador',
+                assistId: e.assist?.id,
+                assistName: e.assist?.name
+              }));
+
+            const sibRecEntry: RecordedMatchResult = {
+              homeScore: sHScore,
+              awayScore: sAScore,
+              ...(sibGoalEvents.length > 0 ? { goalEvents: sibGoalEvents } : {})
+            };
+
+            currentRecorded[siblingFix.id] = sibRecEntry;
             if (siblingFix.id.startsWith('fx_')) {
-              currentRecorded[siblingFix.id.replace('fx_', '')] = { homeScore: sHScore, awayScore: sAScore };
+              currentRecorded[siblingFix.id.replace('fx_', '')] = sibRecEntry;
             } else {
-              currentRecorded[`fx_${siblingFix.id}`] = { homeScore: sHScore, awayScore: sAScore };
+              currentRecorded[`fx_${siblingFix.id}`] = sibRecEntry;
             }
 
             // Sync corresponding bracket match if two-legged or single-legged
@@ -2404,16 +2483,8 @@ export function simulateCupMatch(
               }
             }
 
-            // Add scorers from simulated matchState events
+            // Add scorers from simulated matchState events - recorded canonically via recordMatchStats
             const sibGoals = sibSim.matchState.events.filter(e => e.type === 'goal');
-            sibGoals.forEach(e => {
-              const isH = e.team === 'home';
-              const sName = e.scorer ? e.scorer.name : (isH ? getScorerFromRoster(sHRoster, siblingFix.homeTeamName) : getScorerFromRoster(sARoster, siblingFix.awayTeamName));
-              const isPen = e.description?.toLowerCase().includes('penal') || false;
-              const tName = isH ? siblingFix.homeTeamName : siblingFix.awayTeamName;
-              const tFlag = isH ? siblingFix.homeTeamFlag : siblingFix.awayTeamFlag;
-              updateTopScorer(state.topScorers, sName, tName, tFlag, e.scorer?.position || 'DEL', isPen);
-            });
           }
         }
       }
@@ -2443,7 +2514,7 @@ export function simulateCupMatch(
                 homeTeam: sHClub || { id: 'home', name: siblingB.homeTeamName, rating: 60, leagueId: 'cup', leagueName: 'Copa', alias: 'LOC', shortName: 'LOC', country: 'Local', countryFlag: siblingB.homeTeamFlag || '', department: '', city: '', stadium: 'Estadio', stadiumCapacity: '15000', budgetFormatted: '$1M', wageBudgetFormatted: '$50k', primaryColor: '#1e3a8a', secondaryColor: '#ffffff', titles: 0, realReferenceHint: '' },
                 awayTeam: sAClub || { id: 'away', name: siblingB.awayTeamName, rating: 60, leagueId: 'cup', leagueName: 'Copa', alias: 'VIS', shortName: 'VIS', country: 'Visitante', countryFlag: siblingB.awayTeamFlag || '', department: '', city: '', stadium: 'Estadio', stadiumCapacity: '15000', budgetFormatted: '$1M', wageBudgetFormatted: '$50k', primaryColor: '#b91c1c', secondaryColor: '#ffffff', titles: 0, realReferenceHint: '' },
                 stadium: sHClub?.stadium || 'Estadio',
-                competitionType: cupId.includes('copa_') || cupId.includes('cca_') ? 'INTERNACIONAL' : 'COPA_NACIONAL',
+                competitionType: determineCompetitionType(cupId),
                 competitionName: state.name || 'Copa',
                 status: 'SCHEDULED'
               };
@@ -2571,6 +2642,15 @@ export function simulateCupMatchesForRound(
 
         if (isScheduledForThisOrPrior && fix.status === 'SCHEDULED') {
           const recorded = findRecordedMatchResult(fix.id, fix.homeTeamName, fix.awayTeamName, liveRecorded);
+          
+          // Never auto-simulate unplayed matches involving the user's club!
+          const homeClub = findClubByNameOrHint(fix.homeTeamName);
+          const awayClub = findClubByNameOrHint(fix.awayTeamName);
+          const isUserMatch = !!userClubId && ((homeClub && homeClub.id === userClubId) || (awayClub && awayClub.id === userClubId) || fix.id.includes(userClubId));
+          if (isUserMatch && !recorded) {
+            return;
+          }
+
           const res = simulateCupMatch(
             cupId,
             fix.id,
@@ -2631,6 +2711,15 @@ export function simulateCupMatchesForRound(
         bRound.matches.forEach(m => {
           if (m.status === 'SCHEDULED' && !m.homeTeamName.includes('Ganador') && !m.awayTeamName.includes('Ganador') && !m.homeTeamName.includes('Grupo') && !m.awayTeamName.includes('Grupo')) {
             const recorded = findRecordedMatchResult(m.id, m.homeTeamName, m.awayTeamName, liveRecorded);
+            
+            // Never auto-simulate unplayed matches involving the user's club!
+            const homeClub = findClubByNameOrHint(m.homeTeamName);
+            const awayClub = findClubByNameOrHint(m.awayTeamName);
+            const isUserMatch = !!userClubId && ((homeClub && homeClub.id === userClubId) || (awayClub && awayClub.id === userClubId) || m.id.includes(userClubId));
+            if (isUserMatch && !recorded) {
+              return;
+            }
+
             const res = simulateCupMatch(
               cupId,
               m.id,
@@ -2655,6 +2744,15 @@ export function simulateCupMatchesForRound(
         state.playInBracket[0].matches.forEach(m => {
           if (m.status === 'SCHEDULED' && !m.homeTeamName.includes('Perdedor') && !m.awayTeamName.includes('Perdedor')) {
             const recorded = findRecordedMatchResult(m.id, m.homeTeamName, m.awayTeamName, liveRecorded);
+            
+            // Never auto-simulate unplayed matches involving the user's club!
+            const homeClub = findClubByNameOrHint(m.homeTeamName);
+            const awayClub = findClubByNameOrHint(m.awayTeamName);
+            const isUserMatch = !!userClubId && ((homeClub && homeClub.id === userClubId) || (awayClub && awayClub.id === userClubId) || m.id.includes(userClubId));
+            if (isUserMatch && !recorded) {
+              return;
+            }
+
             const res = simulateCupMatch(
               cupId,
               m.id,

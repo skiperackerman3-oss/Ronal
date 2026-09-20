@@ -1,4 +1,4 @@
-import { ClubProfile, ScheduledMatch } from '../types';
+import { ClubProfile, ScheduledMatch, RecordedMatchResult } from '../types';
 import { getItemForCurrentSave } from '../utils/saveManager';
 import {
   LEAGUE_ECONOMIES,
@@ -58,7 +58,7 @@ export interface RoundFinancialSummary {
   previousTreasuryUSD: number;
   newTreasuryUSD: number;
 
-  matchResult?: { homeScore: number; awayScore: number };
+  matchResult?: RecordedMatchResult;
 
   // Formatted
   netBalanceFormatted: string;
@@ -74,7 +74,7 @@ export function calculateRoundFinances(
   date: string,
   currentTreasuryUSD: number,
   nextMatch?: ScheduledMatch,
-  matchResult?: { homeScore: number; awayScore: number },
+  matchResult?: RecordedMatchResult,
   customTicketPriceUSD?: number
 ): RoundFinancialSummary {
   const leagueConfig = LEAGUE_ECONOMIES[club.leagueId] || LEAGUE_ECONOMIES.guatemala;

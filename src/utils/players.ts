@@ -1,9 +1,70 @@
 import { ClubProfile, Player, ScheduledMatch, MatchState } from '../types';
-import { ALL_DATABASE_CLUBS } from '../data/clubs';
 import { calculateTransfermarktPlayer, getLeagueTierLevel } from './transfermarkt';
 import { parseFormattedCurrency, LEAGUE_ECONOMIES, isCentralAmericanLeague, calculateCentralAmericanTargetBudget, registry } from './finance';
 import { getActiveGameSeed, getItemForCurrentSave, setItemForCurrentSave } from './saveManager';
 import { getPlayerAgent } from './agents';
+import { isPlayerSuspendedForCompetition, CompetitionType, LeagueStatsMap } from './playerStats';
+
+export const NATIONALITY_FLAG_MAP: Record<string, { name: string; flag: string; key: string }> = new Proxy({} as any, {
+  get(target, prop: string) {
+    return getNationalityFlagMap()[prop];
+  },
+  getOwnPropertyDescriptor(target, prop) {
+    return { enumerable: true, configurable: true };
+  },
+  ownKeys(target) {
+    return Object.keys(getNationalityFlagMap());
+  }
+});
+
+var _nationalityFlagMap: Record<string, { name: string; flag: string; key: string }> | null = null;
+export function getNationalityFlagMap(): Record<string, { name: string; flag: string; key: string }> {
+  if (!_nationalityFlagMap) {
+    _nationalityFlagMap = {
+      guatemala: { name: 'Guatemala', flag: '🇬🇹', key: 'gt' },
+      costarica: { name: 'Costa Rica', flag: '🇨🇷', key: 'cr' },
+      honduras: { name: 'Honduras', flag: '🇭🇳', key: 'hn' },
+      elsalvador: { name: 'El Salvador', flag: '🇸🇻', key: 'sv' },
+      panama: { name: 'Panamá', flag: '🇵🇦', key: 'pa' },
+      nicaragua: { name: 'Nicaragua', flag: '🇳🇮', key: 'ni' },
+      belize: { name: 'Belice', flag: '🇧🇿', key: 'bz' },
+      mexico: { name: 'México', flag: '🇲🇽', key: 'mx' },
+      usa: { name: 'Estados Unidos', flag: '🇺🇸', key: 'us' },
+      canada: { name: 'Canadá', flag: '🇨🇦', key: 'ca' },
+      spain: { name: 'España', flag: '🇪🇸', key: 'es' },
+      argentina: { name: 'Argentina', flag: '🇦🇷', key: 'ar' },
+      brazil: { name: 'Brasil', flag: '🇧🇷', key: 'br' },
+      colombia: { name: 'Colombia', flag: '🇨🇴', key: 'co' },
+      chile: { name: 'Chile', flag: '🇨🇱', key: 'cl' },
+      uruguay: { name: 'Uruguay', flag: '🇺🇾', key: 'uy' }
+    };
+  }
+  return _nationalityFlagMap;
+}
+
+export const FIRST_NAMES: Record<string, string[]> = new Proxy({} as any, {
+  get(target, prop: string) {
+    return getFirstNamesPool()[prop];
+  },
+  getOwnPropertyDescriptor(target, prop) {
+    return { enumerable: true, configurable: true };
+  },
+  ownKeys(target) {
+    return Object.keys(getFirstNamesPool());
+  }
+});
+
+export const LAST_NAMES: Record<string, string[]> = new Proxy({} as any, {
+  get(target, prop: string) {
+    return getLastNamesPool()[prop];
+  },
+  getOwnPropertyDescriptor(target, prop) {
+    return { enumerable: true, configurable: true };
+  },
+  ownKeys(target) {
+    return Object.keys(getLastNamesPool());
+  }
+});
 
 // Deterministic Potential Generator
 export function calculatePlayerPotential(rating: number, age: number, seed: number = 100): {
@@ -95,6 +156,9 @@ export function getDefaultContractYears(age: number, seed: number = 100): number
 var rosterMemoryCache: Record<string, Player[]> = {};
 
 export function clearRosterMemoryCache(): void {
+  if (!rosterMemoryCache) {
+    rosterMemoryCache = {};
+  }
   for (const key of Object.keys(rosterMemoryCache)) {
     delete rosterMemoryCache[key];
   }
@@ -102,6 +166,9 @@ export function clearRosterMemoryCache(): void {
 
 export function saveClubRoster(clubId: string, roster: Player[]) {
   try {
+    if (!rosterMemoryCache) {
+      rosterMemoryCache = {};
+    }
     rosterMemoryCache[clubId] = roster;
     setItemForCurrentSave(`roster_${clubId}`, JSON.stringify(roster));
   } catch {}
@@ -135,62 +202,56 @@ export function advancePlayerContractsForNewSeason(club: ClubProfile): { expired
 }
 
 // First names & Last names pool by region/nationality
-export const FIRST_NAMES: Record<string, string[]> = {
-  es: ['Mateo', 'Carlos', 'David', 'Adrián', 'Pablo', 'Sergio', 'Alejandro', 'Javier', 'Hugo', 'Lucas', 'Daniel', 'Marcos', 'Álvaro', 'Rubén', 'Iker', 'Gonzalo', 'Saúl', 'Raúl', 'Fernando', 'Guillermo', 'Borja', 'Unai', 'Gorka', 'Mikel', 'Pau'],
-  mx: ['Gael', 'Santiago', 'Mateo', 'Diego', 'Emiliano', 'Sebastián', 'Leonardo', 'Rodrigo', 'Jesús', 'José', 'Ángel', 'Uriel', 'Alexis', 'Erick', 'Edson', 'Héctor', 'Guillermo', 'Hiram', 'César', 'Alan', 'Orbelín', 'Johan', 'Luis'],
-  us: ['Christian', 'Weston', 'Tyler', 'Brendan', 'Miles', 'Walker', 'Antonee', 'Timothy', 'Gio', 'Sergiño', 'Jack', 'Caden', 'Paxten', 'Jesus', 'DeAndre', 'Aaron', 'Kellyn', 'Sean', 'Zack', 'Matt', 'Cole', 'John', 'Jordan'],
-  ca: ['Alistair', 'Jonathan', 'Stephen', 'Tajon', 'Cyle', 'Ismaël', 'Junior', 'Derek', 'Samuel', 'Dayne', 'Liam', 'Lucas', 'Moïse', 'Jacob', 'Richie', 'Kamal', 'Zorhan', 'Joel', 'Maxime', 'Jacen', 'Mathieu', 'Theo'],
-  gt: ['Héctor', 'Mario', 'Edgar', 'Carlos', 'Oscar', 'Jorge', 'Fredy', 'Luis', 'Rudy', 'Kevyn', 'José', 'Byron', 'Stheven', 'Dewinder', 'Allen', 'Robin', 'José Carlos', 'Wilson', 'Milton', 'Rodrigo', 'Kenderson', 'Lynner', 'Pedro', 'Darwin'],
-  cr: ['Esteban', 'Kendall', 'Bryan', 'Celso', 'Joel', 'Keylor', 'Francisco', 'Yeltsin', 'Ronald', 'Derrick', 'Anthony', 'Aarón', 'Manfred', 'Jewison', 'Suhander', 'Orlando', 'Carlos', 'Ian', 'Jeyland', 'Brandon', 'Alonso', 'Warren', 'Gerald'],
-  hn: ['Edrick', 'Maynor', 'Emilio', 'Romell', 'Albert', 'Deybi', 'Bryan', 'Edwin', 'Rigoberto', 'Kervin', 'Denil', 'Joseph', 'Getsemaní', 'Carlos', 'Jerry', 'Jorge', 'Michaell', 'Luis', 'Devron', 'Wesly', 'Douglas', 'Alexy', 'Marlon'],
-  pa: ['Aníbal', 'Adalberto', 'Édgar', 'Fidel', 'Michael', 'Yoel', 'César', 'Ismael', 'José', 'Andrés', 'Eric', 'Jorge', 'Jovani', 'Alberto', 'Gabriel', 'Cecilio', 'Freddy', 'Jan Carlos', 'Roderick', 'Azarias', 'Cristian', 'Eduardo'],
-  sv: ['Mario', 'Darwin', 'Bryan', 'Jairo', 'Narciso', 'Nelson', 'Kevin', 'Roberto', 'Amando', 'Alexander', 'Enrico', 'Joaquín', 'Tomas', 'Mayer', 'Leonardo', 'Rudy', 'Christian', 'Rafael', 'Wilberth', 'Eriq', 'Styven', 'Harold'],
-  ni: ['Byron', 'Ariagner', 'Juan', 'Jaime', 'Marvin', 'Josué', 'Erick', 'Bancy', 'Harold', 'Luis Fernando', 'Justing', 'Richard', 'Francisco', 'Alyer', 'Oscar', 'Widman', 'Matias', 'Henry', 'Marlon', 'Cristhian', 'Anderson', 'Agenor'],
-  bz: ['Woodrow', 'Evral', 'Gilroy', 'Jordy', 'Glenford', 'Latrell', 'Krisean', 'Ian', 'Dalton', 'Oscar', 'Angelo', 'Carlos', 'Deshawon', 'Nana', 'Jaren', 'Raymond', 'Andres', 'Ezequiel', 'Justin', 'Darren', 'Eugene', 'Kevaughn'],
-  ar: ['Lucas', 'Agustín', 'Lautaro', 'Franco', 'Matías', 'Enzo', 'Gonzalo', 'Nicolás', 'Joaquín', 'Facundo', 'Mariano', 'Esteban', 'Federico', 'Ramiro', 'Nahuel', 'Ignacio', 'Valentín', 'Tomás', 'Exequiel', 'Germán', 'Bautista', 'Thiago'],
-  br: ['Gabriel', 'Lucas', 'Matheus', 'Vinicius', 'Rodrigo', 'Thiago', 'Arthur', 'Guilherme', 'Felipe', 'Gustavo', 'Eder', 'Casemiro', 'Marquinhos', 'Fabinho', 'Richarlison', 'Raphinha', 'Antony', 'Renan', 'Brenner', 'Igor', 'Caio', 'Luan'],
-  co: ['Luis', 'Wilmar', 'Mateus', 'Rafael', 'Yerry', 'Davinson', 'Frank', 'Daniel', 'Camilo', 'Jhon', 'Jefferson', 'Duvan', 'Harold', 'Kevin', 'Steven', 'Jaminton', 'Yaser', 'Eder', 'Sebastián', 'Andrés', 'Brayan', 'Santiago'],
-  cl: ['Claudio', 'Gary', 'Alexis', 'Arturo', 'Charles', 'Erick', 'Eduardo', 'Ben', 'Marcelino', 'Gabriel', 'Paulo', 'Brayan', 'Guillermo', 'Diego', 'Vicente', 'Darío', 'Valber', 'Victor', 'Alexander', 'Lucas', 'Luciano', 'Felipe'],
-  uy: ['Luis', 'Edinson', 'Federico', 'Darwin', 'Ronald', 'José', 'Giorgian', 'Manuel', 'Nahitan', 'Mathías', 'Sergio', 'Facundo', 'Lucas', 'Nicolás', 'Mauro', 'Brian', 'Sebastián', 'Camilo', 'Joaquín', 'Maximiliano', 'Santiago', 'Agustín']
-};
+// First names & Last names pool by region/nationality getters
+var _firstNamesPool: Record<string, string[]> | null = null;
+export function getFirstNamesPool(): Record<string, string[]> {
+  if (!_firstNamesPool) {
+    _firstNamesPool = {
+      es: ['Mateo', 'Carlos', 'David', 'Adrián', 'Pablo', 'Sergio', 'Alejandro', 'Javier', 'Hugo', 'Lucas', 'Daniel', 'Marcos', 'Álvaro', 'Rubén', 'Iker', 'Gonzalo', 'Saúl', 'Raúl', 'Fernando', 'Guillermo', 'Borja', 'Unai', 'Gorka', 'Mikel', 'Pau'],
+      mx: ['Gael', 'Santiago', 'Mateo', 'Diego', 'Emiliano', 'Sebastián', 'Leonardo', 'Rodrigo', 'Jesús', 'José', 'Ángel', 'Uriel', 'Alexis', 'Erick', 'Edson', 'Héctor', 'Guillermo', 'Hiram', 'César', 'Alan', 'Orbelín', 'Johan', 'Luis'],
+      us: ['Christian', 'Weston', 'Tyler', 'Brendan', 'Miles', 'Walker', 'Antonee', 'Timothy', 'Gio', 'Sergiño', 'Jack', 'Caden', 'Paxten', 'Jesus', 'DeAndre', 'Aaron', 'Kellyn', 'Sean', 'Zack', 'Matt', 'Cole', 'John', 'Jordan'],
+      ca: ['Alistair', 'Jonathan', 'Stephen', 'Tajon', 'Cyle', 'Ismaël', 'Junior', 'Derek', 'Samuel', 'Dayne', 'Liam', 'Lucas', 'Moïse', 'Jacob', 'Richie', 'Kamal', 'Zorhan', 'Joel', 'Maxime', 'Jacen', 'Mathieu', 'Theo'],
+      gt: ['Héctor', 'Mario', 'Edgar', 'Carlos', 'Oscar', 'Jorge', 'Fredy', 'Luis', 'Rudy', 'Kevyn', 'José', 'Byron', 'Stheven', 'Dewinder', 'Allen', 'Robin', 'José Carlos', 'Wilson', 'Milton', 'Rodrigo', 'Kenderson', 'Lynner', 'Pedro', 'Darwin'],
+      cr: ['Esteban', 'Kendall', 'Bryan', 'Celso', 'Joel', 'Keylor', 'Francisco', 'Yeltsin', 'Ronald', 'Derrick', 'Anthony', 'Aarón', 'Manfred', 'Jewison', 'Suhander', 'Orlando', 'Carlos', 'Ian', 'Jeyland', 'Brandon', 'Alonso', 'Warren', 'Gerald'],
+      hn: ['Edrick', 'Maynor', 'Emilio', 'Romell', 'Albert', 'Deybi', 'Bryan', 'Edwin', 'Rigoberto', 'Kervin', 'Denil', 'Joseph', 'Getsemaní', 'Carlos', 'Jerry', 'Jorge', 'Michaell', 'Luis', 'Devron', 'Wesly', 'Douglas', 'Alexy', 'Marlon'],
+      pa: ['Aníbal', 'Adalberto', 'Édgar', 'Fidel', 'Michael', 'Yoel', 'César', 'Ismael', 'José', 'Andrés', 'Eric', 'Jorge', 'Jovani', 'Alberto', 'Gabriel', 'Cecilio', 'Freddy', 'Jan Carlos', 'Roderick', 'Azarias', 'Cristian', 'Eduardo'],
+      sv: ['Mario', 'Darwin', 'Bryan', 'Jairo', 'Narciso', 'Nelson', 'Kevin', 'Roberto', 'Amando', 'Alexander', 'Enrico', 'Joaquín', 'Tomas', 'Mayer', 'Leonardo', 'Rudy', 'Christian', 'Rafael', 'Wilberth', 'Eriq', 'Styven', 'Harold'],
+      ni: ['Byron', 'Ariagner', 'Juan', 'Jaime', 'Marvin', 'Josué', 'Erick', 'Bancy', 'Harold', 'Luis Fernando', 'Justing', 'Richard', 'Francisco', 'Alyer', 'Oscar', 'Widman', 'Matias', 'Henry', 'Marlon', 'Cristhian', 'Anderson', 'Agenor'],
+      bz: ['Woodrow', 'Evral', 'Gilroy', 'Jordy', 'Glenford', 'Latrell', 'Krisean', 'Ian', 'Dalton', 'Oscar', 'Angelo', 'Carlos', 'Deshawon', 'Nana', 'Jaren', 'Raymond', 'Andres', 'Ezequiel', 'Justin', 'Darren', 'Eugene', 'Kevaughn'],
+      ar: ['Lucas', 'Agustín', 'Lautaro', 'Franco', 'Matías', 'Enzo', 'Gonzalo', 'Nicolás', 'Joaquín', 'Facundo', 'Mariano', 'Esteban', 'Federico', 'Ramiro', 'Nahuel', 'Ignacio', 'Valentín', 'Tomás', 'Exequiel', 'Germán', 'Bautista', 'Thiago'],
+      br: ['Gabriel', 'Lucas', 'Matheus', 'Vinicius', 'Rodrigo', 'Thiago', 'Arthur', 'Guilherme', 'Felipe', 'Gustavo', 'Eder', 'Casemiro', 'Marquinhos', 'Fabinho', 'Richarlison', 'Raphinha', 'Antony', 'Renan', 'Brenner', 'Igor', 'Caio', 'Luan'],
+      co: ['Luis', 'Wilmar', 'Mateus', 'Rafael', 'Yerry', 'Davinson', 'Frank', 'Daniel', 'Camilo', 'Jhon', 'Jefferson', 'Duvan', 'Harold', 'Kevin', 'Steven', 'Jaminton', 'Yaser', 'Eder', 'Sebastián', 'Andrés', 'Brayan', 'Santiago'],
+      cl: ['Claudio', 'Gary', 'Alexis', 'Arturo', 'Charles', 'Erick', 'Eduardo', 'Ben', 'Marcelino', 'Gabriel', 'Paulo', 'Brayan', 'Guillermo', 'Diego', 'Vicente', 'Darío', 'Valber', 'Victor', 'Alexander', 'Lucas', 'Luciano', 'Felipe'],
+      uy: ['Luis', 'Edinson', 'Federico', 'Darwin', 'Ronald', 'José', 'Giorgian', 'Manuel', 'Nahitan', 'Mathías', 'Sergio', 'Facundo', 'Lucas', 'Nicolás', 'Mauro', 'Brian', 'Sebastián', 'Camilo', 'Joaquín', 'Maximiliano', 'Santiago', 'Agustín']
+    };
+  }
+  return _firstNamesPool;
+}
 
-export const LAST_NAMES: Record<string, string[]> = {
-  es: ['García', 'Martínez', 'López', 'Sánchez', 'González', 'Gómez', 'Fernández', 'Navarro', 'Torres', 'Domínguez', 'Vázquez', 'Ramos', 'Ibañez', 'Gil', 'Serrano', 'Blanco', 'Molina', 'Morales', 'Ortega', 'Delgado', 'Castro', 'Suárez'],
-  mx: ['Hernández', 'García', 'Martínez', 'López', 'González', 'Pérez', 'Rodríguez', 'Sánchez', 'Ramírez', 'Cruz', 'Flores', 'Gómez', 'Morales', 'Vázquez', 'Reyes', 'Jiménez', 'Torres', 'Díaz', 'Gutiérrez', 'Mendoza', 'Aguilar', 'Castillo'],
-  us: ['Smith', 'Johnson', 'Williams', 'Brown', 'Jones', 'Miller', 'Davis', 'Wilson', 'Anderson', 'Taylor', 'Thomas', 'Moore', 'Jackson', 'Martin', 'Lee', 'Pulisic', 'Aaronson', 'McKennie', 'Adams', 'Robinson', 'Reyna', 'Turner', 'Zimmerman'],
-  ca: ['David', 'Davies', 'Larin', 'Buchanan', 'Eustáquio', 'Johnston', 'Miller', 'Crepeau', 'Kaye', 'Osorio', 'Cavallini', 'Cornelius', 'Adeugbe', 'Waterman', 'Choinière', 'Laryea', 'Koné', 'Vitoria', 'Henry', 'Fraser', 'Hiebert', 'Bombito'],
-  gt: ['Chinchilla', 'Estrada', 'Solórzano', 'Archila', 'Monterroso', 'Cifuentes', 'Contreras', 'Samayoa', 'Villagrán', 'Girón', 'Gramajo', 'Ardón', 'Castellanos', 'Bradley', 'Linares', 'Rosas', 'García', 'Ruiz', 'Sánchez', 'Méndez', 'Pintos', 'Santiz'],
-  cr: ['Navas', 'Valverde', 'Chinchilla', 'Barquero', 'Corrales', 'Madrigal', 'Retana', 'Alpízar', 'Villalobos', 'Cascante', 'Espinoza', 'Barrantes', 'Matarrita', 'Mora', 'Borges', 'Campbell', 'Duarte', 'Calvo', 'Tejeda', 'Bennette', 'Zamora', 'Waston'],
-  hn: ['Figueroa', 'Elis', 'Quioto', 'Bengtson', 'Izaguirre', 'Palacios', 'Menjívar', 'López', 'Castillo', 'Acosta', 'Chirinos', 'Álvarez', 'Pajarito', 'Rougier', 'Santamaría', 'Clarosa', 'Solano', 'Nuñez', 'Meléndez', 'Pineda', 'Vega', 'Arboleda'],
-  pa: ['Escobar', 'Murillo', 'Cummings', 'Andrade', 'Godoy', 'Carrasquilla', 'Bárcenas', 'Waterman', 'Fajardo', 'Gondola', 'Stephens', 'Mejía', 'Quintero', 'Miller', 'Yanis', 'Blackman', 'Harvey', 'Perdomo', 'Samudio', 'Welch', 'Davis', 'Mosquera'],
-  sv: ['Cerén', 'Roldán', 'Henríquez', 'Bonilla', 'Zavaleta', 'Tamacas', 'Larin', 'Monterroza', 'Flores', 'Mayén', 'Domínguez', 'Rivas', 'Clavel', 'Carabantes', 'Orellana', 'Portillo', 'Vásquez', 'Kilmarr', 'Pineda', 'Saca', 'Gil', 'Menjívar'],
-  ni: ['Barrera', 'Smith', 'Forbes', 'García', 'Medina', 'Pérez', 'Fletes', 'Huete', 'Acuña', 'Téllez', 'Tercero', 'Coronel', 'Moncada', 'Arteaga', 'Moreno', 'Cano', 'Hernández', 'Belli', 'Gutiérrez', 'Zapata', 'Talavera', 'López'],
-  bz: ['Flowers', 'Lightburn', 'Thurton', 'Middleton', 'West', 'Trapp', 'Polanco', 'Leslie', 'Eiley', 'Gaynair', 'Bernárdez', 'Casey', 'Pandy', 'López', 'August', 'Mena', 'Myvett', 'Nembhard', 'Roches', 'Salazar', 'Moss', 'Smith'],
-  ar: ['Fernández', 'Álvarez', 'Martínez', 'Romero', 'Molina', 'Otamendi', 'Mac Allister', 'De Paul', 'Di María', 'Messi', 'Acuña', 'Montiel', 'Paredes', 'Tagliafico', 'Armani', 'Pezzella', 'Rodríguez', 'Palacios', 'Correa', 'Dybala', 'Garnacho', 'Enzo'],
-  br: ['Silva', 'Santos', 'Oliveira', 'Souza', 'Rodrigues', 'Ferreira', 'Alves', 'Pereira', 'Lima', 'Gomes', 'Costa', 'Ribeiro', 'Martins', 'Carvalho', 'Almeida', 'Lopes', 'Soares', 'Fernandes', 'Vieira', 'Barbosa', 'Paquetá', 'Rodrygo'],
-  co: ['Díaz', 'James', 'Falcao', 'Cuadrado', 'Ospina', 'Barrios', 'Mina', 'Sánchez', 'Zapata', 'Muriel', 'Borré', 'Sinisterra', 'Uribe', 'Mojica', 'Muñoz', 'Cuesta', 'Lerma', 'Castaño', 'Durán', 'Arias', 'Lucumí', 'Ríos'],
-  cl: ['Sánchez', 'Vargas', 'Medel', 'Bravo', 'Isla', 'Aránguiz', 'Pulgar', 'Brereton', 'Maripán', 'Suazo', 'Valdés', 'Núñez', 'Mena', 'Cortés', 'Díaz', 'Roco', 'Galdames', 'Baeza', 'Pavez', 'Osorio', 'Echeverría', 'Loyola'],
-  uy: ['Suárez', 'Cavani', 'Valverde', 'Núñez', 'Araújo', 'Giménez', 'De Arrascaeta', 'Ugarte', 'Nández', 'Olivera', 'Rochet', 'Pellistri', 'Torreira', 'De la Cruz', 'Arambarri', 'Rodríguez', 'Coates', 'Cáceres', 'Godín', 'Bentancur', 'Vila', 'Canobbio']
-};
-
-export const NATIONALITY_FLAG_MAP: Record<string, { name: string; flag: string; key: string }> = {
-  guatemala: { name: 'Guatemala', flag: '🇬🇹', key: 'gt' },
-  costarica: { name: 'Costa Rica', flag: '🇨🇷', key: 'cr' },
-  honduras: { name: 'Honduras', flag: '🇭🇳', key: 'hn' },
-  elsalvador: { name: 'El Salvador', flag: '🇸🇻', key: 'sv' },
-  panama: { name: 'Panamá', flag: '🇵🇦', key: 'pa' },
-  nicaragua: { name: 'Nicaragua', flag: '🇳🇮', key: 'ni' },
-  belize: { name: 'Belice', flag: '🇧🇿', key: 'bz' },
-  mexico: { name: 'México', flag: '🇲🇽', key: 'mx' },
-  usa: { name: 'Estados Unidos', flag: '🇺🇸', key: 'us' },
-  canada: { name: 'Canadá', flag: '🇨🇦', key: 'ca' },
-  spain: { name: 'España', flag: '🇪🇸', key: 'es' },
-  argentina: { name: 'Argentina', flag: '🇦🇷', key: 'ar' },
-  brazil: { name: 'Brasil', flag: '🇧🇷', key: 'br' },
-  colombia: { name: 'Colombia', flag: '🇨🇴', key: 'co' },
-  chile: { name: 'Chile', flag: '🇨🇱', key: 'cl' },
-  uruguay: { name: 'Uruguay', flag: '🇺🇾', key: 'uy' }
-};
+var _lastNamesPool: Record<string, string[]> | null = null;
+export function getLastNamesPool(): Record<string, string[]> {
+  if (!_lastNamesPool) {
+    _lastNamesPool = {
+      es: ['García', 'Martínez', 'López', 'Sánchez', 'González', 'Gómez', 'Fernández', 'Navarro', 'Torres', 'Domínguez', 'Vázquez', 'Ramos', 'Ibañez', 'Gil', 'Serrano', 'Blanco', 'Molina', 'Morales', 'Ortega', 'Delgado', 'Castro', 'Suárez'],
+      mx: ['Hernández', 'García', 'Martínez', 'López', 'González', 'Pérez', 'Rodríguez', 'Sánchez', 'Ramírez', 'Cruz', 'Flores', 'Gómez', 'Morales', 'Vázquez', 'Reyes', 'Jiménez', 'Torres', 'Díaz', 'Gutiérrez', 'Mendoza', 'Aguilar', 'Castillo'],
+      us: ['Smith', 'Johnson', 'Williams', 'Brown', 'Jones', 'Miller', 'Davis', 'Wilson', 'Anderson', 'Taylor', 'Thomas', 'Moore', 'Jackson', 'Martin', 'Lee', 'Pulisic', 'Aaronson', 'McKennie', 'Adams', 'Robinson', 'Reyna', 'Turner', 'Zimmerman'],
+      ca: ['David', 'Davies', 'Larin', 'Buchanan', 'Eustáquio', 'Johnston', 'Miller', 'Crepeau', 'Kaye', 'Osorio', 'Cavallini', 'Cornelius', 'Adeugbe', 'Waterman', 'Choinière', 'Laryea', 'Koné', 'Vitoria', 'Henry', 'Fraser', 'Hiebert', 'Bombito'],
+      gt: ['Chinchilla', 'Estrada', 'Solórzano', 'Archila', 'Monterroso', 'Cifuentes', 'Contreras', 'Samayoa', 'Villagrán', 'Girón', 'Gramajo', 'Ardón', 'Castellanos', 'Bradley', 'Linares', 'Rosas', 'García', 'Ruiz', 'Sánchez', 'Méndez', 'Pintos', 'Santiz'],
+      cr: ['Navas', 'Valverde', 'Chinchilla', 'Barquero', 'Corrales', 'Madrigal', 'Retana', 'Alpízar', 'Villalobos', 'Cascante', 'Espinoza', 'Barrantes', 'Matarrita', 'Mora', 'Borges', 'Campbell', 'Duarte', 'Calvo', 'Tejeda', 'Bennette', 'Zamora', 'Waston'],
+      hn: ['Figueroa', 'Elis', 'Quioto', 'Bengtson', 'Izaguirre', 'Palacios', 'Menjívar', 'López', 'Castillo', 'Acosta', 'Chirinos', 'Álvarez', 'Pajarito', 'Rougier', 'Santamaría', 'Clarosa', 'Solano', 'Nuñez', 'Meléndez', 'Pineda', 'Vega', 'Arboleda'],
+      pa: ['Escobar', 'Murillo', 'Cummings', 'Andrade', 'Godoy', 'Carrasquilla', 'Bárcenas', 'Waterman', 'Fajardo', 'Gondola', 'Stephens', 'Mejía', 'Quintero', 'Miller', 'Yanis', 'Blackman', 'Harvey', 'Perdomo', 'Samudio', 'Welch', 'Davis', 'Mosquera'],
+      sv: ['Cerén', 'Roldán', 'Henríquez', 'Bonilla', 'Zavaleta', 'Tamacas', 'Larin', 'Monterroza', 'Flores', 'Mayén', 'Domínguez', 'Rivas', 'Clavel', 'Carabantes', 'Orellana', 'Portillo', 'Vásquez', 'Kilmarr', 'Pineda', 'Saca', 'Gil', 'Menjívar'],
+      ni: ['Barrera', 'Smith', 'Forbes', 'García', 'Medina', 'Pérez', 'Fletes', 'Huete', 'Acuña', 'Téllez', 'Tercero', 'Coronel', 'Moncada', 'Arteaga', 'Moreno', 'Cano', 'Hernández', 'Belli', 'Gutiérrez', 'Zapata', 'Talavera', 'López'],
+      bz: ['Flowers', 'Lightburn', 'Thurton', 'Middleton', 'West', 'Trapp', 'Polanco', 'Leslie', 'Eiley', 'Gaynair', 'Bernárdez', 'Casey', 'Pandy', 'López', 'August', 'Mena', 'Myvett', 'Nembhard', 'Roches', 'Salazar', 'Moss', 'Smith'],
+      ar: ['Fernández', 'Álvarez', 'Martínez', 'Romero', 'Molina', 'Otamendi', 'Mac Allister', 'De Paul', 'Di María', 'Messi', 'Acuña', 'Montiel', 'Paredes', 'Tagliafico', 'Armani', 'Pezzella', 'Rodríguez', 'Palacios', 'Correa', 'Dybala', 'Garnacho', 'Enzo'],
+      br: ['Silva', 'Santos', 'Oliveira', 'Souza', 'Rodrigues', 'Ferreira', 'Alves', 'Pereira', 'Lima', 'Gomes', 'Costa', 'Ribeiro', 'Martins', 'Carvalho', 'Almeida', 'Lopes', 'Soares', 'Fernandes', 'Vieira', 'Barbosa', 'Paquetá', 'Rodrygo'],
+      co: ['Díaz', 'James', 'Falcao', 'Cuadrado', 'Ospina', 'Barrios', 'Mina', 'Sánchez', 'Zapata', 'Muriel', 'Borré', 'Sinisterra', 'Uribe', 'Mojica', 'Muñoz', 'Cuesta', 'Lerma', 'Castaño', 'Durán', 'Arias', 'Lucumí', 'Ríos'],
+      cl: ['Sánchez', 'Vargas', 'Medel', 'Bravo', 'Isla', 'Aránguiz', 'Pulgar', 'Brereton', 'Maripán', 'Suazo', 'Valdés', 'Núñez', 'Mena', 'Cortés', 'Díaz', 'Roco', 'Galdames', 'Baeza', 'Pavez', 'Osorio', 'Echeverría', 'Loyola'],
+      uy: ['Suárez', 'Cavani', 'Valverde', 'Núñez', 'Araújo', 'Giménez', 'De Arrascaeta', 'Ugarte', 'Nández', 'Olivera', 'Rochet', 'Pellistri', 'Torreira', 'De la Cruz', 'Arambarri', 'Rodríguez', 'Coates', 'Cáceres', 'Godín', 'Bentancur', 'Vila', 'Canobbio']
+    };
+  }
+  return _lastNamesPool;
+}
 
 // Deterministic Pseudo-Random Generator based on seed
 function pseudoRandom(seed: number) {
@@ -273,22 +334,39 @@ export interface ArchetypeProfile {
   bench: number[];
 }
 
-export const SQUAD_ARCHETYPES: ArchetypeProfile[] = [
-  { name: 'ESTRELLA',     starters: [+6, +4, +2, +1, 0, 0, -1, -1, -2, -2, -3], bench: [-4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15] },
-  { name: 'EQUILIBRADO', starters: [+3, +2, +1, +1, 0, 0, 0, 0, -1, -1, -2], bench: [-3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14] },
-  { name: 'PROFUNDO',    starters: [+2, +2, +1, +1, 0, 0, 0, 0, 0, -1, -1], bench: [-2, -3, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12] },
-  { name: 'DEPENDIENTE', starters: [+7, +2, +1, 0, -1, -1, -1, -2, -2, -3, -3], bench: [-4, -5, -6, -7, -8, -9, -11, -12, -13, -14, -15, -16] },
-  { name: 'VETERANO',    starters: [+4, +3, +3, +2, +1, 0, 0, -1, -1, -2, -3], bench: [-3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -14, -15] },
-  { name: 'JOVEN',       starters: [+3, +2, +2, +1, 0, 0, -1, -1, -2, -2, -3], bench: [-4, -5, -6, -7, -8, -9, -10, -11, -13, -14, -15, -16] }
-];
+export const SQUAD_ARCHETYPES: ArchetypeProfile[] = new Proxy([] as any, {
+  get(target, prop) {
+    if (prop === 'length') return getSquadArchetypes().length;
+    const index = Number(prop);
+    if (!isNaN(index)) return getSquadArchetypes()[index];
+    return (getSquadArchetypes() as any)[prop];
+  }
+});
+
+var _squadArchetypes: ArchetypeProfile[] | null = null;
+
+export function getSquadArchetypes(): ArchetypeProfile[] {
+  if (!_squadArchetypes) {
+    _squadArchetypes = [
+      { name: 'ESTRELLA',     starters: [+6, +4, +2, +1, 0, 0, -1, -1, -2, -2, -3], bench: [-4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15] },
+      { name: 'EQUILIBRADO', starters: [+3, +2, +1, +1, 0, 0, 0, 0, -1, -1, -2], bench: [-3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14] },
+      { name: 'PROFUNDO',    starters: [+2, +2, +1, +1, 0, 0, 0, 0, 0, -1, -1], bench: [-2, -3, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12] },
+      { name: 'DEPENDIENTE', starters: [+7, +2, +1, 0, -1, -1, -1, -2, -2, -3, -3], bench: [-4, -5, -6, -7, -8, -9, -11, -12, -13, -14, -15, -16] },
+      { name: 'VETERANO',    starters: [+4, +3, +3, +2, +1, 0, 0, -1, -1, -2, -3], bench: [-3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -14, -15] },
+      { name: 'JOVEN',       starters: [+3, +2, +2, +1, 0, 0, -1, -1, -2, -2, -3], bench: [-4, -5, -6, -7, -8, -9, -10, -11, -13, -14, -15, -16] }
+    ];
+  }
+  return _squadArchetypes;
+}
 
 /**
  * Deterministic helper to get club archetype from club.id
  */
 export function getClubArchetype(clubId: string): ArchetypeProfile {
   const clubHash = (clubId || '').split('').reduce((acc, char, i) => acc + char.charCodeAt(0) * (i + 1), 0);
-  const archIndex = Math.abs(clubHash) % SQUAD_ARCHETYPES.length;
-  return SQUAD_ARCHETYPES[archIndex];
+  const archetypes = getSquadArchetypes();
+  const archIndex = Math.abs(clubHash) % archetypes.length;
+  return archetypes[archIndex];
 }
 
 /**
@@ -300,8 +378,9 @@ export function recalibrateRosterForClub(club: ClubProfile, roster: Player[]): P
   const cr = club.rating || 60;
 
   const clubHash = (club.id || '').split('').reduce((acc, char, i) => acc + char.charCodeAt(0) * (i + 1), 0);
-  const archIndex = Math.abs(clubHash) % SQUAD_ARCHETYPES.length;
-  const arch = SQUAD_ARCHETYPES[archIndex];
+  const archetypes = getSquadArchetypes();
+  const archIndex = Math.abs(clubHash) % archetypes.length;
+  const arch = archetypes[archIndex];
 
   const baseOffsets = [...arch.starters, ...arch.bench];
 
@@ -335,7 +414,7 @@ export function recalibrateRosterForClub(club: ClubProfile, roster: Player[]): P
 
   // Assign tactical starters and check starting XI OVR
   let candidate = autoAssignTacticalStarters(mapped);
-  let xiOvr = calculateStartingXIOvr(candidate);
+  let xiOvr = calculateStartingXIOvr(candidate.filter(p => p.isStarter));
   let diff = cr - xiOvr;
 
   // Exact tuning loop to guarantee starting XI OVR equals club.rating
@@ -363,7 +442,7 @@ export function recalibrateRosterForClub(club: ClubProfile, roster: Player[]): P
 
     const updatedMap = new Map(starters.map(s => [s.id, s]));
     candidate = candidate.map(p => updatedMap.get(p.id) || p);
-    xiOvr = calculateStartingXIOvr(candidate);
+    xiOvr = calculateStartingXIOvr(candidate.filter(p => p.isStarter));
     diff = cr - xiOvr;
   }
 
@@ -385,6 +464,9 @@ export function recalibrateRosterForClub(club: ClubProfile, roster: Player[]): P
 }
 
 export function getCompleteClubRoster(club: ClubProfile): Player[] {
+  if (!rosterMemoryCache) {
+    rosterMemoryCache = {};
+  }
   if (rosterMemoryCache[club.id]) {
     return rosterMemoryCache[club.id];
   }
@@ -427,12 +509,8 @@ export function getCompleteClubRoster(club: ClubProfile): Player[] {
           ? autoAssignTacticalStarters(loadedRoster) 
           : loadedRoster;
         
-        // Ensure starting XI OVR is aligned with club.rating
-        const currentXiOvr = calculateStartingXIOvr(finalLoaded);
-        if (Math.abs((club.rating || 60) - currentXiOvr) > 1) {
-          finalLoaded = autoAssignTacticalStarters(recalibrateRosterForClub(club, finalLoaded));
-        }
-        
+        // Persisted roster is dynamic: do NOT recalibrate against static club.rating.
+        // Starting XI OVR reflects actual squad quality (e.g. transfers, youth development).
         rosterMemoryCache[club.id] = finalLoaded;
         return finalLoaded;
       }
@@ -479,16 +557,17 @@ export function getCompleteClubRoster(club: ClubProfile): Player[] {
     const result: Player[] = [...standardizedExisting];
     const existingIds = new Set(standardizedExisting.map(p => p.id));
 
-    const homeNation = NATIONALITY_FLAG_MAP[club.leagueId] || { name: club.country || 'Guatemala', flag: club.countryFlag || '🇬🇹', key: 'gt' };
+    const nationalityMap = getNationalityFlagMap();
+    const homeNation = nationalityMap[club.leagueId] || { name: club.country || 'Guatemala', flag: club.countryFlag || '🇬🇹', key: 'gt' };
 
     const foreignNations = [
-      NATIONALITY_FLAG_MAP['argentina'],
-      NATIONALITY_FLAG_MAP['colombia'],
-      NATIONALITY_FLAG_MAP['brazil'],
-      NATIONALITY_FLAG_MAP['uruguay'],
-      NATIONALITY_FLAG_MAP['mexico'],
-      NATIONALITY_FLAG_MAP['costarica'],
-      NATIONALITY_FLAG_MAP['spain']
+      nationalityMap['argentina'],
+      nationalityMap['colombia'],
+      nationalityMap['brazil'],
+      nationalityMap['uruguay'],
+      nationalityMap['mexico'],
+      nationalityMap['costarica'],
+      nationalityMap['spain']
     ].filter(Boolean);
 
     interface PositionSlot {
@@ -552,8 +631,10 @@ export function getCompleteClubRoster(club: ClubProfile): Player[] {
       const isForeign = pseudoRandom(seed) > 0.80;
       const nat = (isForeign ? foreignNations[Math.floor(pseudoRandom(seed + 1) * foreignNations.length)] : homeNation) || homeNation;
 
-      const fnList = FIRST_NAMES[nat.key] || FIRST_NAMES.es;
-      const lnList = LAST_NAMES[nat.key] || LAST_NAMES.es;
+      const firstNamesPool = getFirstNamesPool();
+      const lastNamesPool = getLastNamesPool();
+      const fnList = firstNamesPool[nat.key] || firstNamesPool.es;
+      const lnList = lastNamesPool[nat.key] || lastNamesPool.es;
 
       const firstName = fnList[Math.floor(pseudoRandom(seed + 2) * fnList.length)];
       const lastName = lnList[Math.floor(pseudoRandom(seed + 3) * lnList.length)];
@@ -607,8 +688,10 @@ export function getCompleteClubRoster(club: ClubProfile): Player[] {
     while (result.length < TARGET_COUNT) {
       seed += 19;
       const defaultPos = SQUAD_TEMPLATE[result.length % SQUAD_TEMPLATE.length];
-      const fnList = FIRST_NAMES[homeNation.key] || FIRST_NAMES.es;
-      const lnList = LAST_NAMES[homeNation.key] || LAST_NAMES.es;
+      const firstNamesPool = getFirstNamesPool();
+      const lastNamesPool = getLastNamesPool();
+      const fnList = firstNamesPool[homeNation.key] || firstNamesPool.es;
+      const lnList = lastNamesPool[homeNation.key] || lastNamesPool.es;
       const firstName = fnList[Math.floor(pseudoRandom(seed + 1) * fnList.length)];
       const lastName = lnList[Math.floor(pseudoRandom(seed + 2) * lnList.length)];
       const name = `${firstName} ${lastName}`;
@@ -657,7 +740,13 @@ export function getCompleteClubRoster(club: ClubProfile): Player[] {
   const startersCount = recalibratedSquad.filter(p => p.isStarter).length;
   const withStarters = startersCount === 0 ? autoAssignTacticalStarters(recalibratedSquad) : recalibratedSquad;
 
+  if (!rosterMemoryCache) {
+    rosterMemoryCache = {};
+  }
   rosterMemoryCache[club.id] = withStarters;
+  try {
+    setItemForCurrentSave(`roster_${club.id}`, JSON.stringify(withStarters));
+  } catch {}
   return withStarters;
 }
 
@@ -708,23 +797,83 @@ export function calculateDynamicClubRating(roster: Player[]): number {
 }
 
 /**
- * Calculates the average OVR of the starting XI (once inicial).
- * Sums the OVR of the 11 starting players and divides by 11.
+ * Options for resolving the Starting XI from a roster.
  */
-export function calculateStartingXIOvr(roster: Player[]): number {
-  if (!roster || roster.length === 0) return 60;
-  
-  const explicitStarters = roster.filter(p => p.isStarter);
-  let starters: Player[] = [];
+export interface StartingXIOptions {
+  compType?: CompetitionType;
+  statsMap?: LeagueStatsMap;
+}
+
+/**
+ * Centralized owner for resolving the Starting XI from a club roster.
+ * Respects available players, injuries, suspensions, explicit starters (11),
+ * formation target picking, and fallback substitute selection.
+ */
+export function resolveStartingXI(
+  roster: Player[] | undefined | null,
+  options?: StartingXIOptions
+): Player[] {
+  if (!roster || roster.length === 0) return [];
+
+  const compType = options?.compType || 'LIGA';
+  const statsMap = options?.statsMap;
+
+  const available = roster.filter(p => {
+    if (statsMap?.[p.id]?.isInjured) return false;
+    if (isPlayerSuspendedForCompetition(p.id, compType, statsMap)) return false;
+    return true;
+  });
+
+  const pool = available.length >= 11 ? available : roster;
+  const explicitStarters = pool.filter(p => p.isStarter);
+
+  const orderStarters = (starters: Player[]) => {
+    const posOrder: Record<string, number> = { POR: 1, DEF: 2, MED: 3, DEL: 4 };
+    return [...starters].sort((a, b) => {
+      const orderA = posOrder[a.position] || 99;
+      const orderB = posOrder[b.position] || 99;
+      if (orderA !== orderB) return orderA - orderB;
+      return b.rating - a.rating;
+    });
+  };
+
   if (explicitStarters.length === 11) {
-    starters = explicitStarters;
-  } else {
-    const sorted = [...roster].sort((a, b) => b.rating - a.rating);
-    starters = sorted.slice(0, 11);
+    return orderStarters(explicitStarters);
   }
-  
-  const sum = starters.reduce((acc, p) => acc + p.rating, 0);
-  return Math.round(sum / Math.max(1, starters.length));
+
+  const sorted = [...pool].sort((a, b) => b.rating - a.rating);
+  const target: Record<string, number> = { POR: 1, DEF: 4, MED: 4, DEL: 2 };
+  const starters: Player[] = [];
+  const bench: Player[] = [];
+
+  const byPos: Record<string, Player[]> = { POR: [], DEF: [], MED: [], DEL: [] };
+  sorted.forEach(p => {
+    if (byPos[p.position]) byPos[p.position].push(p);
+    else bench.push(p);
+  });
+
+  for (const pos of ['POR', 'DEF', 'MED', 'DEL'] as const) {
+    const needed = target[pos];
+    const avail = byPos[pos] || [];
+    starters.push(...avail.slice(0, needed));
+    bench.push(...avail.slice(needed));
+  }
+
+  while (starters.length < 11 && bench.length > 0) {
+    starters.push(bench.shift()!);
+  }
+
+  return orderStarters(starters);
+}
+
+/**
+ * Calculates the exact mathematical average OVR of a list of starting players.
+ * Pure mathematical function: sum(rating) / players.length (no Math.round).
+ */
+export function calculateStartingXIOvr(players: Player[] | undefined | null): number {
+  if (!players || players.length === 0) return 60;
+  const sum = players.reduce((acc, p) => acc + p.rating, 0);
+  return sum / players.length;
 }
 
 export interface TacticalAttributeItem {
@@ -1293,5 +1442,8 @@ export function simulateMatchdayProgression(
   saveClubRoster(clubId, updatedRoster);
   return { upgrades, downgrades };
 }
+
+import { ALL_DATABASE_CLUBS } from '../data/clubs';
+export { ALL_DATABASE_CLUBS };
 
 

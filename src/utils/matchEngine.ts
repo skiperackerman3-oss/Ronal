@@ -1,5 +1,6 @@
 import { ClubProfile, Player, ScheduledMatch, Mentality, Formation, MatchEvent, LiveMatchPlayerState, MatchState } from '../types';
-import { getStoredPlayerStats } from './playerStats';
+import { getStoredPlayerStats, isPlayerSuspendedForCompetition } from './playerStats';
+import { resolveStartingXI, calculateStartingXIOvr } from './players';
 
 const INJURY_NAMES = [
   'Tirón en el isquiotibial',
@@ -9,83 +10,320 @@ const INJURY_NAMES = [
   'Golpe en el aductor'
 ];
 
+export interface Probabilities1X2 {
+  H: number;
+  D: number;
+  A: number;
+}
+
+// ----------------------------------------------------
+// Deterministic Random Number Generator (Seeded PRNG)
+// ----------------------------------------------------
+
+export function hashString(str: string): number {
+  let hash = 5381;
+  for (let i = 0; i < str.length; i++) {
+    hash = (hash * 33) ^ str.charCodeAt(i);
+  }
+  return hash >>> 0;
+}
+
+export function createPRNG(seed: number): () => number {
+  let s = seed >>> 0;
+  return function () {
+    s = (s + 0x6D2B79F5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ----------------------------------------------------
+// CANONICAL 1X2 MATCH PROBABILITIES ENGINE (Audit Verified)
+// ----------------------------------------------------
+
+export function calculateMatchProbabilities(
+  ovrHome: number,
+  ovrAway: number,
+  isNeutral: boolean = false,
+  redCardsHome: number = 0,
+  redCardsAway: number = 0
+): Probabilities1X2 {
+  const d = ovrHome - ovrAway;
+
+  // 1. OVR COMPONENT
+  const P_ovr_D = 0.28 * Math.exp(-Math.pow(d / 15, 2));
+  const f_d = 1 / (1 + Math.exp(-d / 8));
+  const P_ovr_H = (1 - P_ovr_D) * f_d;
+  const P_ovr_A = (1 - P_ovr_D) * (1 - f_d);
+
+  // 2. LOCALITY COMPONENT
+  let P_local_H = 0;
+  let P_local_D = 0;
+  let P_local_A = 0;
+
+  if (isNeutral) {
+    P_local_H = 0.37;
+    P_local_D = 0.26;
+    P_local_A = 0.37;
+  } else {
+    P_local_H = 1.0;
+    P_local_D = 0.0;
+    P_local_A = 0.0;
+  }
+
+  // 3. DAVID VS GOLIAT COMPONENT
+  const s = Math.min(1, Math.max(0, (Math.abs(d) - 4) / 2));
+  let P_dg_H = 0;
+  let P_dg_D = 0;
+  let P_dg_A = 0;
+
+  if (d >= 0) {
+    P_dg_H = (1 - s) * 0.37 + s * 0.15;
+    P_dg_D = (1 - s) * 0.26 + s * 0.25;
+    P_dg_A = (1 - s) * 0.37 + s * 0.60;
+  } else {
+    P_dg_H = (1 - s) * 0.37 + s * 0.60;
+    P_dg_D = (1 - s) * 0.26 + s * 0.25;
+    P_dg_A = (1 - s) * 0.37 + s * 0.15;
+  }
+
+  // 4. COMBINATION
+  const hasExpulsions = redCardsHome > 0 || redCardsAway > 0;
+  let P_final_H = 0;
+  let P_final_D = 0;
+  let P_final_A = 0;
+
+  if (!hasExpulsions) {
+    // 80% OVR | 10% Localía | 10% David/Goliat
+    P_final_H = 0.80 * P_ovr_H + 0.10 * P_local_H + 0.10 * P_dg_H;
+    P_final_D = 0.80 * P_ovr_D + 0.10 * P_local_D + 0.10 * P_dg_D;
+    P_final_A = 0.80 * P_ovr_A + 0.10 * P_local_A + 0.10 * P_dg_A;
+  } else {
+    // 70% OVR | 10% Numerical Superiority | 10% Localía | 10% David/Goliat
+    let P_num_H = 0;
+    let P_num_D = 0;
+    let P_num_A = 0;
+
+    if (redCardsHome === 0 && redCardsAway === 1) {
+      P_num_H = 0.90;
+      P_num_D = 0.10;
+      P_num_A = 0.00;
+    } else if (redCardsHome === 1 && redCardsAway === 0) {
+      P_num_H = 0.00;
+      P_num_D = 0.10;
+      P_num_A = 0.90;
+    } else {
+      P_num_H = 0.37;
+      P_num_D = 0.26;
+      P_num_A = 0.37;
+    }
+
+    P_final_H = 0.70 * P_ovr_H + 0.10 * P_num_H + 0.10 * P_local_H + 0.10 * P_dg_H;
+    P_final_D = 0.70 * P_ovr_D + 0.10 * P_num_D + 0.10 * P_local_D + 0.10 * P_dg_D;
+    P_final_A = 0.70 * P_ovr_A + 0.10 * P_num_A + 0.10 * P_local_A + 0.10 * P_dg_A;
+  }
+
+  // Force exact sum normalization to protect against 1e-12 precision drift
+  const sum = P_final_H + P_final_D + P_final_A;
+  return {
+    H: P_final_H / sum,
+    D: P_final_D / sum,
+    A: P_final_A / sum
+  };
+}
+
+// ----------------------------------------------------
+// SELECTION OF THE DETERMINISTIC RESULT
+// ----------------------------------------------------
+
+export interface MatchSimulationOutcome {
+  outcome: 'HOME' | 'DRAW' | 'AWAY';
+  homeScore: number;
+  awayScore: number;
+  probabilities: Probabilities1X2;
+}
+
+export function determineMatchOutcome(
+  ovrHome: number,
+  ovrAway: number,
+  isNeutral: boolean = false,
+  redCardsHome: number = 0,
+  redCardsAway: number = 0,
+  rand: () => number
+): MatchSimulationOutcome {
+  const probs = calculateMatchProbabilities(ovrHome, ovrAway, isNeutral, redCardsHome, redCardsAway);
+  
+  const r = rand();
+  let outcome: 'HOME' | 'DRAW' | 'AWAY';
+  if (r < probs.H) {
+    outcome = 'HOME';
+  } else if (r < probs.H + probs.D) {
+    outcome = 'DRAW';
+  } else {
+    outcome = 'AWAY';
+  }
+
+  let homeScore = 0;
+  let awayScore = 0;
+
+  if (outcome === 'DRAW') {
+    const rDraw = rand();
+    if (rDraw < 0.35) {
+      homeScore = 0;
+      awayScore = 0;
+    } else if (rDraw < 0.80) {
+      homeScore = 1;
+      awayScore = 1;
+    } else if (rDraw < 0.95) {
+      homeScore = 2;
+      awayScore = 2;
+    } else {
+      homeScore = 3;
+      awayScore = 3;
+    }
+  } else {
+    const rDiff = rand();
+    let diff = 1;
+    if (rDiff < 0.60) {
+      diff = 1;
+    } else if (rDiff < 0.85) {
+      diff = 2;
+    } else if (rDiff < 0.95) {
+      diff = 3;
+    } else {
+      diff = 4;
+    }
+
+    const rLoser = rand();
+    let loserGoals = 0;
+    if (rLoser < 0.50) {
+      loserGoals = 0;
+    } else if (rLoser < 0.85) {
+      loserGoals = 1;
+    } else if (rLoser < 0.97) {
+      loserGoals = 2;
+    } else {
+      loserGoals = 3;
+    }
+
+    if (outcome === 'HOME') {
+      homeScore = loserGoals + diff;
+      awayScore = loserGoals;
+    } else {
+      homeScore = loserGoals;
+      awayScore = loserGoals + diff;
+    }
+  }
+
+  return {
+    outcome,
+    homeScore,
+    awayScore,
+    probabilities: probs
+  };
+}
+
+// ----------------------------------------------------
+// CHRONOLOGICAL GOAL SCHEDULER
+// ----------------------------------------------------
+
+export function scheduleGoalMinutes(
+  targetHomeScore: number,
+  targetAwayScore: number,
+  rand: () => number
+): { homeGoalMinutes: number[]; awayGoalMinutes: number[] } {
+  const homeGoalMinutes: number[] = [];
+  const awayGoalMinutes: number[] = [];
+  const occupied = new Set<number>();
+
+  for (let i = 0; i < targetHomeScore; i++) {
+    let min = 1 + Math.floor(rand() * 90);
+    let attempts = 0;
+    while (occupied.has(min) && attempts < 100) {
+      min = 1 + Math.floor(rand() * 90);
+      attempts++;
+    }
+    occupied.add(min);
+    homeGoalMinutes.push(min);
+  }
+
+  for (let i = 0; i < targetAwayScore; i++) {
+    let min = 1 + Math.floor(rand() * 90);
+    let attempts = 0;
+    while (occupied.has(min) && attempts < 100) {
+      min = 1 + Math.floor(rand() * 90);
+      attempts++;
+    }
+    occupied.add(min);
+    awayGoalMinutes.push(min);
+  }
+
+  // Sort goal minutes chronologically
+  homeGoalMinutes.sort((a, b) => a - b);
+  awayGoalMinutes.sort((a, b) => a - b);
+
+  return { homeGoalMinutes, awayGoalMinutes };
+}
+
+// ----------------------------------------------------
+// MATCH INITIAL STATE CONSTRUCTOR
+// ----------------------------------------------------
+
 export function createInitialMatchState(
   match: ScheduledMatch,
   homeRoster: Player[],
   awayRoster: Player[],
-  userClubId: string
+  userClubId: string,
+  customRng?: () => number
 ): MatchState {
   const statsMap = getStoredPlayerStats();
+  const rawCompType = match.competitionType;
+  const compType: 'LIGA' | 'COPA_NACIONAL' | 'INTERNACIONAL' =
+    (rawCompType === 'COPA_NACIONAL' || rawCompType === 'INTERNACIONAL') ? rawCompType : 'LIGA';
 
-  const pickStarters = (pool: Player[]) => {
-    // 1. Check if user has explicitly selected exactly 11 starters
-    const explicitStarters = pool.filter(p => p.isStarter);
-    
-    if (explicitStarters.length === 11) {
-      const bench = pool.filter(p => !explicitStarters.find(s => s.id === p.id))
-                         .sort((a, b) => b.rating - a.rating);
-      return { starters: explicitStarters, bench };
+  const homeStarters = resolveStartingXI(homeRoster, { compType, statsMap });
+  const awayStarters = resolveStartingXI(awayRoster, { compType, statsMap });
+
+  const homeStarterIds = new Set(homeStarters.map(p => p.id));
+  const awayStarterIds = new Set(awayStarters.map(p => p.id));
+
+  const homeSubstitutes = homeRoster
+    .filter(p => !homeStarterIds.has(p.id) && !isPlayerSuspendedForCompetition(p.id, compType, statsMap) && !statsMap[p.id]?.isInjured)
+    .sort((a, b) => b.rating - a.rating)
+    .slice(0, 7);
+
+  const awaySubstitutes = awayRoster
+    .filter(p => !awayStarterIds.has(p.id) && !isPlayerSuspendedForCompetition(p.id, compType, statsMap) && !statsMap[p.id]?.isInjured)
+    .sort((a, b) => b.rating - a.rating)
+    .slice(0, 7);
+
+  // Obtain Exact XI Ratings
+  const ovrHome = calculateStartingXIOvr(homeStarters);
+  const ovrAway = calculateStartingXIOvr(awayStarters);
+
+  // Setup Reproducible RNG
+  let gameSeedStr = 'seed';
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      gameSeedStr = window.localStorage.getItem('cm_game_seed') || 'seed';
     }
+  } catch (e) {
+    // ignore
+  }
+  const startersHomeStr = homeStarters.map(p => p.id).join('_');
+  const startersAwayStr = awayStarters.map(p => p.id).join('_');
+  const isNeutralStr = match.isNeutral ? 'neutral' : 'not_neutral';
 
-    // 2. Otherwise, use auto-pick logic (4-4-2)
-    const sorted = [...pool].sort((a, b) => b.rating - a.rating);
-    
-    // Target 4-4-2
-    const target = { POR: 1, DEF: 4, MED: 4, DEL: 2 };
-    const starters: Player[] = [];
-    const bench: Player[] = [];
-    
-    // Group by position
-    const byPos: Record<string, Player[]> = { POR: [], DEF: [], MED: [], DEL: [] };
-    sorted.forEach(p => {
-      if (byPos[p.position]) byPos[p.position].push(p);
-      else bench.push(p); // shouldn't happen
-    });
-
-    // Pick for target
-    for (const pos of ['POR', 'DEF', 'MED', 'DEL'] as const) {
-      const needed = target[pos];
-      const available = byPos[pos];
-      starters.push(...available.slice(0, needed));
-      bench.push(...available.slice(needed));
-    }
-
-    // If we don't have 11 starters (due to lack of depth in a position), fill with best from bench
-    while (starters.length < 11 && bench.length > 0) {
-      starters.push(bench.shift()!);
-    }
-
-    return { starters, bench };
-  };
-
-  const getMatchSquad = (roster: Player[]) => {
-    const available = roster.filter(p => !statsMap[p.id]?.isSuspended && !statsMap[p.id]?.isInjured);
-    const pool = available.length >= 11 ? available : roster;
-    return pickStarters(pool);
-  };
-
-  const homeSquad = getMatchSquad(homeRoster);
-  const awaySquad = getMatchSquad(awayRoster);
-
-  // We want to pass starters ordered by position so they display correctly on the pitch
-  const orderStarters = (starters: Player[]) => {
-    const posOrder: Record<string, number> = { POR: 1, DEF: 2, MED: 3, DEL: 4 };
-    return starters.sort((a, b) => {
-      if (posOrder[a.position] !== posOrder[b.position]) return posOrder[a.position] - posOrder[b.position];
-      return b.rating - a.rating;
-    });
-  };
-
-  const homeStarters = orderStarters(homeSquad.starters);
-  const homeSubstitutes = homeSquad.bench.slice(0, 7);
-
-  const awayStarters = orderStarters(awaySquad.starters);
-  const awaySubstitutes = awaySquad.bench.slice(0, 7);
+  const rngSeedMaterial = `${match.id}_${startersHomeStr}_${startersAwayStr}_${ovrHome}_${ovrAway}_${isNeutralStr}_${gameSeedStr}`;
+  const seedNum = hashString(rngSeedMaterial);
+  const prng = createPRNG(seedNum);
+  const rand = customRng || prng;
 
   const mapToState = (p: Player): LiveMatchPlayerState => ({
     player: p,
     stamina: 100,
-    ratingMatch: 6.0 + (Math.random() * 0.8),
+    ratingMatch: 6.0 + (rand() * 0.8),
     goals: 0,
     assists: 0,
     yellowCard: false,
@@ -94,6 +332,13 @@ export function createInitialMatchState(
     isSubbedOut: false,
     isSubbedIn: false
   });
+
+  const outcomeResult = determineMatchOutcome(ovrHome, ovrAway, !!match.isNeutral, 0, 0, rand);
+  const { homeGoalMinutes, awayGoalMinutes } = scheduleGoalMinutes(
+    outcomeResult.homeScore,
+    outcomeResult.awayScore,
+    rand
+  );
 
   const isUserHome = match.homeTeam.id === userClubId;
 
@@ -129,7 +374,14 @@ export function createInitialMatchState(
 
     homeSubsUsed: 0,
     awaySubsUsed: 0,
-    ...calculateMatchEfficiencies(match.homeTeam.rating, match.awayTeam.rating),
+    homeEfficiency: 1.0,
+    awayEfficiency: 1.0,
+
+    rngSeed: seedNum,
+    targetHomeScore: outcomeResult.homeScore,
+    targetAwayScore: outcomeResult.awayScore,
+    homeGoalMinutes,
+    awayGoalMinutes,
 
     events: [
       {
@@ -144,31 +396,17 @@ export function createInitialMatchState(
   };
 }
 
-function calculateMatchEfficiencies(homeRating: number, awayRating: number) {
-  // Minor random form variation (0.92 to 1.08)
-  let homeEfficiency = 0.92 + Math.random() * 0.16;
-  let awayEfficiency = 0.92 + Math.random() * 0.16;
+// ----------------------------------------------------
+// MINUTO A MINUTO SIMULATION STEP (Deterministic & Event-compatible)
+// ----------------------------------------------------
 
-  // 10% FACTOR DAVID CONTRA GOLIAT:
-  // Decidimos aquí si este es un partido de David vs Goliat (10% de los partidos).
-  // Para no mutar el estado y usar las variables canónicas, utilizamos el signo negativo 
-  // para guardar la bandera. La evaluación de OVR se hará dinámicamente en simulateMatchMinute.
-  if (Math.random() < 0.10) {
-    homeEfficiency *= -1;
-    awayEfficiency *= -1;
-  }
-
-  return { homeEfficiency, awayEfficiency };
-}
-
-export function simulateMatchMinute(state: MatchState): MatchState {
+export function simulateMatchMinute(state: MatchState, customRng?: () => number): MatchState {
   if (state.status === 'FINISHED' || state.minute >= 90) {
     if (state.minute >= 90 && state.status !== 'FINISHED') {
       const allPlayers = [
         ...state.homeLineup,
         ...state.awayLineup
       ];
-      // Pick highest rated player as MVP
       const best = [...allPlayers].sort((a, b) => (b.goals * 3 + b.assists * 2 + b.ratingMatch) - (a.goals * 3 + a.assists * 2 + a.ratingMatch))[0];
 
       return {
@@ -178,7 +416,7 @@ export function simulateMatchMinute(state: MatchState): MatchState {
         events: [
           ...state.events,
           {
-            id: `end_${Date.now()}`,
+            id: `end_${state.minute}_${state.events.length}`,
             minute: 90,
             type: 'whistle',
             team: 'home',
@@ -194,7 +432,16 @@ export function simulateMatchMinute(state: MatchState): MatchState {
   const nextMinute = state.minute + 1;
   const events: MatchEvent[] = [...state.events];
 
-  // 1. Mentality multiplier logic
+  // Stateful random roll from state seed
+  let s = state.rngSeed ?? 12345;
+  const localRng = () => {
+    s = (s + 0x6D2B79F5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const rand = customRng || localRng;
+
   const mentalityMult = (m: Mentality) => {
     switch (m) {
       case 'defensive': return { attack: 0.6, defense: 1.4, fouls: 1.2 };
@@ -207,51 +454,21 @@ export function simulateMatchMinute(state: MatchState): MatchState {
   const hMult = mentalityMult(state.homeMentality);
   const aMult = mentalityMult(state.awayMentality);
 
-  // 1. Red Card Penalties (10% weight: -20% generation, +25% vulnerability per red card)
   const homeRedCardPenalty = Math.max(0.1, 1 - (state.homeRedCards * 0.22));
   const awayRedCardPenalty = Math.max(0.1, 1 - (state.awayRedCards * 0.22));
 
-  // 2. Efficiency / Chaos Factor (persisted in state)
-  let rawHomeEff = state.homeEfficiency ?? 1.0;
-  let rawAwayEff = state.awayEfficiency ?? 1.0;
+  const homeXIOvr = calculateStartingXIOvr(state.homeLineup.map(p => p.player));
+  const awayXIOvr = calculateStartingXIOvr(state.awayLineup.map(p => p.player));
 
-  const isDavidMatch = rawHomeEff < 0 && rawAwayEff < 0;
-
-  let homeEfficiency = Math.abs(rawHomeEff);
-  let awayEfficiency = Math.abs(rawAwayEff);
-
-  // 3. Effective Ratings for Starting XI (70% dominant weight)
-  const homeXIOvr = Math.round(state.homeLineup.reduce((acc, p) => acc + p.player.rating, 0) / Math.max(1, state.homeLineup.length));
-  const awayXIOvr = Math.round(state.awayLineup.reduce((acc, p) => acc + p.player.rating, 0) / Math.max(1, state.awayLineup.length));
-
-  // 10% FACTOR DAVID CONTRA GOLIAT (Evaluado dinámicamente con el XI actual)
-  if (isDavidMatch) {
-    const ratingGap = homeXIOvr - awayXIOvr;
-    if (ratingGap > 5) {
-      // Away is underdog: David effect
-      awayEfficiency *= 1.35;
-      homeEfficiency *= 0.75;
-    } else if (ratingGap < -5) {
-      // Home is underdog: David effect
-      homeEfficiency *= 1.35;
-      awayEfficiency *= 0.75;
-    }
-  }
-
-  // 4. Localía (10% boost to home side)
   const homeLocalAdvantage = 2.8;
   const effectiveXiDiff = (homeXIOvr + homeLocalAdvantage) - awayXIOvr;
 
   const homePossessionPower = (homeXIOvr + homeLocalAdvantage) * hMult.attack * homeRedCardPenalty;
   const awayPossessionPower = awayXIOvr * aMult.attack * awayRedCardPenalty;
 
-  // Dynamic Weighting Rule:
-  // - SI HAY EXPULSIONES: 70% OVR | 10% Expulsiones | 10% Localía | 10% Sorpresa
-  // - SI NO HAY EXPULSIONES: 80% OVR | 10% Localía | 10% Sorpresa
   const hasLiveRedCards = state.homeRedCards > 0 || state.awayRedCards > 0;
   const ovrPosWeight = hasLiveRedCards ? 0.65 : 0.78;
 
-  // Possession calculation governed dynamically by OVR weight (80% vs 70%) + 10% Localía + (10% Red Cards if present)
   const posDiff = (homePossessionPower - awayPossessionPower) * ovrPosWeight;
   const rawPos = 50 + posDiff + (Math.sin(nextMinute * 0.3) * 2.5);
   const homePossession = Math.min(84, Math.max(16, Math.round(rawPos)));
@@ -273,185 +490,174 @@ export function simulateMatchMinute(state: MatchState): MatchState {
   const homeLineup = [...state.homeLineup];
   const awayLineup = [...state.awayLineup];
 
-  // Random event roll for this minute (0 to 100)
-  const eventRoll = Math.random() * 100;
+  const eventRoll = rand() * 100;
 
-  // 10% Localía boost & 10% Red card vulnerability
   const homeLocalAttackBonus = 1.10;
-  const awayLocalDefenseBonus = 1.08;
   const homeVulnerability = 1 + (state.homeRedCards * 0.22);
   const awayVulnerability = 1 + (state.awayRedCards * 0.22);
 
-  // New non-linear OVR curve
   const diffBoost = Math.atan(effectiveXiDiff / 18) * 0.13;
 
-  const homeShotProb = 10.5 * (homePossession / 50) * hMult.attack * homeRedCardPenalty * homeEfficiency * homeLocalAttackBonus;
-  const awayShotProb = 9.5 * (awayPossession / 50) * aMult.attack * awayRedCardPenalty * awayEfficiency;
+  const homeShotProb = 10.5 * (homePossession / 50) * hMult.attack * homeRedCardPenalty * homeLocalAttackBonus;
+  const awayShotProb = 9.5 * (awayPossession / 50) * aMult.attack * awayRedCardPenalty;
 
-  // Helper to pick random active player by position
   const pickActivePlayer = (lineup: LiveMatchPlayerState[], posTypes?: string[]) => {
     const active = lineup.filter(p => !p.isSubbedOut && !p.redCard);
     if (!active.length) return undefined;
     if (posTypes) {
       const posFiltered = active.filter(p => posTypes.includes(p.player.position));
-      if (posFiltered.length) return posFiltered[Math.floor(Math.random() * posFiltered.length)];
+      if (posFiltered.length) return posFiltered[Math.floor(rand() * posFiltered.length)];
     }
-    return active[Math.floor(Math.random() * active.length)];
+    return active[Math.floor(rand() * active.length)];
   };
 
-  // Check Home Attack
-  if (eventRoll < homeShotProb) {
+  const isScheduledHomeGoal = state.homeGoalMinutes?.includes(nextMinute);
+  const isScheduledAwayGoal = state.awayGoalMinutes?.includes(nextMinute);
+
+  if (isScheduledHomeGoal) {
     homeShots++;
-    const targetRoll = Math.random();
-    // Home target accuracy: base 0.42, modified by non-linear ratings curve
-    const homeTargetProb = Math.min(0.70, Math.max(0.10, 0.42 + diffBoost));
-    const isTarget = targetRoll < homeTargetProb;
-    
-    if (isTarget) {
-      homeShotsOnTarget++;
-      // Score prob affected by away vulnerability and ratings curve
-      const homeGoalProb = Math.min(0.60, Math.max(0.10, 0.25 + diffBoost)) * awayVulnerability;
-      const isGoal = Math.random() < homeGoalProb;
-      if (isGoal) {
-        homeScore++;
-        const scorerState = pickActivePlayer(homeLineup, ['DEL', 'MED']) || homeLineup[0];
-        const assistState = pickActivePlayer(homeLineup, ['MED', 'DEF', 'DEL']);
+    homeShotsOnTarget++;
+    homeScore++;
+    const scorerState = pickActivePlayer(homeLineup, ['DEL', 'MED']) || homeLineup[0];
+    const assistState = pickActivePlayer(homeLineup, ['MED', 'DEF', 'DEL']);
 
-        if (scorerState) {
-          scorerState.goals++;
-          scorerState.ratingMatch = Math.min(10, scorerState.ratingMatch + 1.2);
-        }
-        if (assistState && assistState !== scorerState) {
-          assistState.assists++;
-          assistState.ratingMatch = Math.min(10, assistState.ratingMatch + 0.6);
-        }
+    if (scorerState) {
+      scorerState.goals++;
+      scorerState.ratingMatch = Math.min(10, scorerState.ratingMatch + 1.2);
+    }
+    if (assistState && assistState !== scorerState) {
+      assistState.assists++;
+      assistState.ratingMatch = Math.min(10, assistState.ratingMatch + 0.6);
+    }
 
-        const isUnderdogHeroic = effectiveXiDiff < -5;
-        const goalDescriptions = [
-          isUnderdogHeroic ? `¡¡HISTÓRICO!! ${scorerState?.player.name} marca un gol heroico contra todo pronóstico para ${state.match.homeTeam.name}!` : `¡${scorerState?.player.name} define con maestría para ${state.match.homeTeam.name}! ${assistState ? `Pase magistral de ${assistState.player.name}.` : ''}`,
-          `¡GOLAAAAAZO! ${scorerState?.player.name} saca un latigazo imparable que infla las redes.`,
-          `¡Cabezazo certero de ${scorerState?.player.name} tras un centro preciso de ${assistState?.player.name || 'la banda'}!`,
-          `¡En un descuido de la defensa, ${scorerState?.player.name} no perdona y marca el primero para los locales!`
-        ];
+    const isUnderdogHeroic = effectiveXiDiff < -5;
+    const goalDescriptions = [
+      isUnderdogHeroic ? `¡¡HISTÓRICO!! ${scorerState?.player.name} marca un gol heroico contra todo pronóstico para ${state.match.homeTeam.name}!` : `¡${scorerState?.player.name} define con maestría para ${state.match.homeTeam.name}! ${assistState ? `Pase magistral de ${assistState.player.name}.` : ''}`,
+      `¡GOLAAAAAZO! ${scorerState?.player.name} saca un latigazo imparable que infla las redes.`,
+      `¡Cabezazo certero de ${scorerState?.player.name} tras un centro preciso de ${assistState?.player.name || 'la banda'}!`,
+      `¡En un descuido de la defensa, ${scorerState?.player.name} no perdona y marca para los locales!`
+    ];
 
+    events.push({
+      id: `goal_${nextMinute}_${events.length}`,
+      minute: nextMinute,
+      type: 'goal',
+      team: 'home',
+      title: isUnderdogHeroic ? '⚡ ¡¡¡CAMPANADA HISTÓRICA DEL LOCAL!!!' : '⚽ ¡¡¡GOOOOOOL DE LOCAL!!!',
+      description: goalDescriptions[Math.floor(rand() * goalDescriptions.length)],
+      scorer: scorerState?.player,
+      assist: assistState?.player
+    });
+  } else if (isScheduledAwayGoal) {
+    awayShots++;
+    awayShotsOnTarget++;
+    awayScore++;
+    const scorerState = pickActivePlayer(awayLineup, ['DEL', 'MED']) || awayLineup[0];
+    const assistState = pickActivePlayer(awayLineup, ['MED', 'DEF', 'DEL']);
+
+    if (scorerState) {
+      scorerState.goals++;
+      scorerState.ratingMatch = Math.min(10, scorerState.ratingMatch + 1.2);
+    }
+    if (assistState && assistState !== scorerState) {
+      assistState.assists++;
+      assistState.ratingMatch = Math.min(10, assistState.ratingMatch + 0.6);
+    }
+
+    const isUnderdogHeroic = effectiveXiDiff > 5;
+    const goalDescriptions = [
+      isUnderdogHeroic ? `¡¡HAZAÑA DE DAVID CONTRA GOLIAT!! ${scorerState?.player.name} marca un gol legendario de visita para ${state.match.awayTeam.name}!` : `¡${scorerState?.player.name} silencia el estadio con una gran definición para ${state.match.awayTeam.name}!`,
+      `¡Contragolpe letal! ${scorerState?.player.name} vacuna a la defensa contraria.`,
+      `¡Zapatazo desde fuera del área! ${scorerState?.player.name} marca un gol de antología.`,
+      `¡El visitante se pone en ventaja! ${scorerState?.player.name} aprovecha un rebote en el área.`
+    ];
+
+    events.push({
+      id: `goal_${nextMinute}_${events.length}`,
+      minute: nextMinute,
+      type: 'goal',
+      team: 'away',
+      title: isUnderdogHeroic ? '⚡ ¡¡¡CAMPANADA VISITANTE!!!' : '⚽ ¡¡¡GOOOOOOL VISITANTE!!!',
+      description: goalDescriptions[Math.floor(rand() * goalDescriptions.length)],
+      scorer: scorerState?.player,
+      assist: assistState?.player
+    });
+  } else {
+    // Non-goal attack simulation to keep match stats realistic
+    if (eventRoll < homeShotProb) {
+      homeShots++;
+      const targetRoll = rand();
+      const homeTargetProb = Math.min(0.70, Math.max(0.10, 0.42 + diffBoost));
+      const isTarget = targetRoll < homeTargetProb;
+      
+      if (isTarget) {
+        homeShotsOnTarget++;
         events.push({
-          id: `goal_${nextMinute}_${Date.now()}`,
-          minute: nextMinute,
-          type: 'goal',
-          team: 'home',
-          title: isUnderdogHeroic ? '⚡ ¡¡¡CAMPANADA HISTÓRICA DEL LOCAL!!!' : '⚽ ¡¡¡GOOOOOOL DE LOCAL!!!',
-          description: goalDescriptions[Math.floor(Math.random() * goalDescriptions.length)],
-          scorer: scorerState?.player,
-          assist: assistState?.player
-        });
-      } else {
-        events.push({
-          id: `shot_${nextMinute}_${Date.now()}`,
+          id: `shot_${nextMinute}_${events.length}`,
           minute: nextMinute,
           type: 'shot',
           team: 'home',
           title: '🧤 ¡Atajada del Guardameta!',
           description: `¡Qué reflejos! El portero visitante vuela para desviar el disparo de ${pickActivePlayer(homeLineup)?.player.name || state.match.homeTeam.name}.`
         });
-      }
-    } else {
-      const missDescriptions = [
-        `Disparo de larga distancia de ${state.match.homeTeam.name} que se va muy por encima del travesaño.`,
-        `¡Cerca! ${pickActivePlayer(homeLineup)?.player.name || 'El atacante'} remata de cabeza pero el balón se va desviado.`,
-        `Centro peligroso al área que nadie logra conectar. Se salva la visita.`
-      ];
-      events.push({
-        id: `miss_${nextMinute}_${Date.now()}`,
-        minute: nextMinute,
-        type: 'text',
-        team: 'home',
-        title: '⚠️ Aviso del Local',
-        description: missDescriptions[Math.floor(Math.random() * missDescriptions.length)]
-      });
-    }
-  } 
-  // Check Away Attack
-  else if (eventRoll < homeShotProb + awayShotProb) {
-    awayShots++;
-    const targetRoll = Math.random();
-    // Away target accuracy: base 0.42, modified by non-linear ratings curve
-    const awayTargetProb = Math.min(0.70, Math.max(0.10, 0.42 - diffBoost));
-    const isTarget = targetRoll < awayTargetProb;
-    
-    if (isTarget) {
-      awayShotsOnTarget++;
-      // Score prob affected by home vulnerability, ratings curve and home defense bonus
-      const awayGoalProb = Math.min(0.60, Math.max(0.10, 0.25 - diffBoost)) * homeVulnerability / awayLocalDefenseBonus;
-      const isGoal = Math.random() < awayGoalProb;
-      if (isGoal) {
-        awayScore++;
-        const scorerState = pickActivePlayer(awayLineup, ['DEL', 'MED']) || awayLineup[0];
-        const assistState = pickActivePlayer(awayLineup, ['MED', 'DEF', 'DEL']);
-
-        if (scorerState) {
-          scorerState.goals++;
-          scorerState.ratingMatch = Math.min(10, scorerState.ratingMatch + 1.2);
-        }
-        if (assistState && assistState !== scorerState) {
-          assistState.assists++;
-          assistState.ratingMatch = Math.min(10, assistState.ratingMatch + 0.6);
-        }
-
-        const isUnderdogHeroic = effectiveXiDiff > 5;
-        const goalDescriptions = [
-          isUnderdogHeroic ? `¡¡HAZAÑA DE DAVID CONTRA GOLIAT!! ${scorerState?.player.name} marca un gol legendario de visita para ${state.match.awayTeam.name}!` : `¡${scorerState?.player.name} silencia el estadio con una gran definición para ${state.match.awayTeam.name}!`,
-          `¡Contragolpe letal! ${scorerState?.player.name} vacuna a la defensa contraria.`,
-          `¡Zapatazo desde fuera del área! ${scorerState?.player.name} marca un gol de antología.`,
-          `¡El visitante se pone en ventaja! ${scorerState?.player.name} aprovecha un rebote en el área.`
-        ];
-
-        events.push({
-          id: `goal_${nextMinute}_${Date.now()}`,
-          minute: nextMinute,
-          type: 'goal',
-          team: 'away',
-          title: isUnderdogHeroic ? '⚡ ¡¡¡CAMPANADA VISITANTE!!!' : '⚽ ¡¡¡GOOOOOOL VISITANTE!!!',
-          description: goalDescriptions[Math.floor(Math.random() * goalDescriptions.length)],
-          scorer: scorerState?.player,
-          assist: assistState?.player
-        });
       } else {
+        const missDescriptions = [
+          `Disparo de larga distancia de ${state.match.homeTeam.name} que se va muy por encima del travesaño.`,
+          `¡Cerca! ${pickActivePlayer(homeLineup)?.player.name || 'El atacante'} remata de cabeza pero el balón se va desviado.`,
+          `Centro peligroso al área que nadie logra conectar. Se salva la visita.`
+        ];
         events.push({
-          id: `shot_${nextMinute}_${Date.now()}`,
+          id: `miss_${nextMinute}_${events.length}`,
+          minute: nextMinute,
+          type: 'text',
+          team: 'home',
+          title: '⚠️ Aviso del Local',
+          description: missDescriptions[Math.floor(rand() * missDescriptions.length)]
+        });
+      }
+    } else if (eventRoll < homeShotProb + awayShotProb) {
+      awayShots++;
+      const targetRoll = rand();
+      const awayTargetProb = Math.min(0.70, Math.max(0.10, 0.42 - diffBoost));
+      const isTarget = targetRoll < awayTargetProb;
+      
+      if (isTarget) {
+        awayShotsOnTarget++;
+        events.push({
+          id: `shot_${nextMinute}_${events.length}`,
           minute: nextMinute,
           type: 'shot',
           team: 'away',
           title: '🧤 Parada del Portero',
           description: `¡Espectacular! El portero local evita el gol visitante con una estirada providencial.`
         });
+      } else {
+        events.push({
+          id: `miss_${nextMinute}_${events.length}`,
+          minute: nextMinute,
+          type: 'text',
+          team: 'away',
+          title: '⚠️ Ocasión Visitante',
+          description: `Remate de ${state.match.awayTeam.name} que se pierde por la línea de fondo sin mayor peligro.`
+        });
       }
-    } else {
-      events.push({
-        id: `miss_${nextMinute}_${Date.now()}`,
-        minute: nextMinute,
-        type: 'text',
-        team: 'away',
-        title: '⚠️ Ocasión Visitante',
-        description: `Remate de ${state.match.awayTeam.name} que se pierde por la línea de fondo sin mayor peligro.`
-      });
     }
   }
 
   // Foul & Yellow/Red Card Simulation (~12% chance of foul)
-  if (Math.random() < 0.12) {
-    const isHomeFoul = Math.random() < (0.5 * hMult.fouls);
+  if (rand() < 0.12) {
+    const isHomeFoul = rand() < (0.5 * hMult.fouls);
     if (isHomeFoul) {
       homeFouls++;
-      if (Math.random() < 0.18) { // Yellow card roll
+      if (rand() < 0.18) {
         const cardTarget = pickActivePlayer(homeLineup, ['DEF', 'MED']);
         if (cardTarget) {
           if (cardTarget.yellowCard) {
-            // Second yellow -> Red card!
             cardTarget.redCard = true;
             homeRedCards++;
             cardTarget.ratingMatch = Math.max(3.0, cardTarget.ratingMatch - 2.5);
             events.push({
-              id: `red_${nextMinute}_${Date.now()}`,
+              id: `red_${nextMinute}_${events.length}`,
               minute: nextMinute,
               type: 'red',
               team: 'home',
@@ -463,7 +669,7 @@ export function simulateMatchMinute(state: MatchState): MatchState {
             cardTarget.yellowCard = true;
             homeYellowCards++;
             events.push({
-              id: `yellow_${nextMinute}_${Date.now()}`,
+              id: `yellow_${nextMinute}_${events.length}`,
               minute: nextMinute,
               type: 'yellow',
               team: 'home',
@@ -476,7 +682,7 @@ export function simulateMatchMinute(state: MatchState): MatchState {
       }
     } else {
       awayFouls++;
-      if (Math.random() < 0.18) {
+      if (rand() < 0.18) {
         const cardTarget = pickActivePlayer(awayLineup, ['DEF', 'MED']);
         if (cardTarget) {
           if (cardTarget.yellowCard) {
@@ -484,7 +690,7 @@ export function simulateMatchMinute(state: MatchState): MatchState {
             awayRedCards++;
             cardTarget.ratingMatch = Math.max(3.0, cardTarget.ratingMatch - 2.5);
             events.push({
-              id: `red_${nextMinute}_${Date.now()}`,
+              id: `red_${nextMinute}_${events.length}`,
               minute: nextMinute,
               type: 'red',
               team: 'away',
@@ -496,7 +702,7 @@ export function simulateMatchMinute(state: MatchState): MatchState {
             cardTarget.yellowCard = true;
             awayYellowCards++;
             events.push({
-              id: `yellow_${nextMinute}_${Date.now()}`,
+              id: `yellow_${nextMinute}_${events.length}`,
               minute: nextMinute,
               type: 'yellow',
               team: 'away',
@@ -511,16 +717,16 @@ export function simulateMatchMinute(state: MatchState): MatchState {
   }
 
   // Injury Simulation (~1.5% chance per match)
-  if (Math.random() < 0.012) {
-    const isHomeInjury = Math.random() < 0.5;
+  if (rand() < 0.012) {
+    const isHomeInjury = rand() < 0.5;
     const targetLineup = isHomeInjury ? homeLineup : awayLineup;
     const injuredTarget = pickActivePlayer(targetLineup);
 
     if (injuredTarget && !injuredTarget.injured) {
       injuredTarget.injured = true;
-      const injuryName = INJURY_NAMES[Math.floor(Math.random() * INJURY_NAMES.length)];
+      const injuryName = INJURY_NAMES[Math.floor(rand() * INJURY_NAMES.length)];
       events.push({
-        id: `inj_${nextMinute}_${Date.now()}`,
+        id: `inj_${nextMinute}_${events.length}`,
         minute: nextMinute,
         type: 'injury',
         team: isHomeInjury ? 'home' : 'away',
@@ -558,9 +764,14 @@ export function simulateMatchMinute(state: MatchState): MatchState {
     awayRedCards,
     homeLineup,
     awayLineup,
-    events
+    events,
+    rngSeed: s
   };
 }
+
+// ----------------------------------------------------
+// TACTICAL SUBSTITUTION
+// ----------------------------------------------------
 
 export function substitutePlayer(
   state: MatchState,
@@ -573,7 +784,7 @@ export function substitutePlayer(
   const bench = isHome ? state.homeBench.map(p => ({ ...p })) : state.awayBench.map(p => ({ ...p }));
   const subsUsed = isHome ? state.homeSubsUsed : state.awaySubsUsed;
 
-  if (subsUsed >= 5) return state; // Max 5 subs
+  if (subsUsed >= 5) return state;
 
   const outIndex = lineup.findIndex(p => p.player.id === playerOutId);
   const inIndex = bench.findIndex(p => p.player.id === playerInId);
@@ -587,7 +798,6 @@ export function substitutePlayer(
   inPlayer.isSubbedIn = true;
   inPlayer.stamina = 100;
 
-  // Swap bench and lineup
   lineup[outIndex] = inPlayer;
   bench[inIndex] = outPlayer;
 

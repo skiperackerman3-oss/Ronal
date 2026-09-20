@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { ClubProfile, Player } from '../../types';
+import { PlayerProfileModal } from '../common/PlayerProfileModal';
 import { useNavigation } from '../../context/NavigationContext';
 import { calculatePlayerMarketValue, evaluateTransferOffer, MarketPlayer, getOrCreateFreeAgentsPool, saveFreeAgentsPool } from '../../services/transferMarketLogic';
 import { ALL_CLUBS } from '../../data/clubs';
@@ -43,6 +44,8 @@ import {
 } from '../../utils/clubService';
 import { calculateClubFinancials, parseFormattedCurrency, LEAGUE_ECONOMIES } from '../../utils/finance';
 import { getCompleteClubRoster, saveClubRoster } from '../../utils/players';
+import { creditClubTreasury } from '../../services/treasuryService';
+import { recordPlayerClubTransfer } from '../../utils/playerCareerEngine';
 import { getStoredPlayerStats } from '../../utils/playerStats';
 import { generateLeagueSchedule } from '../../utils/scheduleGenerator';
 import { ClubEstadioInstalaciones } from './ClubEstadioInstalaciones';
@@ -87,7 +90,7 @@ export const ClubDetailView: React.FC<ClubDetailViewProps> = ({
     setTimeout(() => setToastMessage(null), 4000);
   };
 
-  const { selectedClub, deductFromTreasury, financialLogs } = useNavigation();
+  const { selectedClub, setSelectedClub, deductFromTreasury, financialLogs, seasonYear, tournamentType } = useNavigation();
   const leagueId = club.leagueId;
   const financials = calculateClubFinancials(club);
   const roster = useMemo(() => getCompleteClubRoster(club), [club]);
@@ -186,7 +189,28 @@ export const ClubDetailView: React.FC<ClubDetailViewProps> = ({
         const clauseInput = document.getElementById('input-direct-clause') as HTMLInputElement;
         const clauseVal = clauseInput?.value ? Number(clauseInput.value) : undefined;
 
+        // If purchased from a CPU club, retrieve source player, update seller roster and credit seller treasury
+        let originalPlayer: Player | undefined;
+        if (negotiationPlayer.clubId) {
+          const formerRoster = getCompleteClubRoster(club);
+          originalPlayer = formerRoster.find(p => p.id === negotiationPlayer.id);
+          const updatedFormerRoster = formerRoster.filter(p => p.id !== negotiationPlayer.id);
+          saveClubRoster(negotiationPlayer.clubId, updatedFormerRoster);
+          setLocalRoster(updatedFormerRoster);
+
+          if (negotiationPlayer.transferStatus !== 'free_agent' && bidAmt > 0) {
+            creditClubTreasury({
+              clubId: negotiationPlayer.clubId,
+              amountUSD: bidAmt,
+              description: `Venta de ${negotiationPlayer.name} al ${selectedClub.name}`,
+              category: 'Traspaso'
+            });
+          }
+        }
+
+        const sourcePlayer = originalPlayer || negotiationPlayer;
         const newPlayerObj: Player = {
+          ...sourcePlayer,
           id: negotiationPlayer.id,
           name: negotiationPlayer.name,
           position: negotiationPlayer.position,
@@ -205,19 +229,26 @@ export const ClubDetailView: React.FC<ClubDetailViewProps> = ({
         // 2. Add to user club roster and save
         const updatedMyRoster = [...myRoster, newPlayerObj];
         saveClubRoster(selectedClub.id, updatedMyRoster);
+        setSelectedClub({
+          ...selectedClub,
+          players: updatedMyRoster
+        });
 
-        // 3. Remove from former club roster / free agents pool
+        // Register transfer career period
+        recordPlayerClubTransfer({
+          player: newPlayerObj,
+          fromClub: club,
+          toClub: selectedClub,
+          seasonYear: seasonYear || 2026,
+          tournamentType: tournamentType || 'Apertura',
+          transferFeeUSD: bidAmt,
+        });
+
+        // 3. Remove from free agents pool if applicable
         if (negotiationPlayer.transferStatus === 'free_agent') {
           const currentFreeAgents = getOrCreateFreeAgentsPool();
           const updatedFreeAgents = currentFreeAgents.filter(p => p.id !== negotiationPlayer.id);
           saveFreeAgentsPool(updatedFreeAgents);
-        } else if (negotiationPlayer.clubId) {
-          const formerRoster = getCompleteClubRoster(club);
-          const updatedFormerRoster = formerRoster.filter(p => p.id !== negotiationPlayer.id);
-          saveClubRoster(negotiationPlayer.clubId, updatedFormerRoster);
-          
-          // Update the locally displayed roster so they leave instantly from view
-          setLocalRoster(updatedFormerRoster);
         }
 
         showToast(`¡Felicidades! ${negotiationPlayer.name} se ha unido a tu plantilla.`);
@@ -432,13 +463,35 @@ export const ClubDetailView: React.FC<ClubDetailViewProps> = ({
                     <div className="flex justify-between items-center mb-1">
                       <span className="flex items-center gap-1.5">
                         <span>Premios por Competición:</span>
-                        <span className="rounded bg-amber-500/20 text-amber-300 px-1 py-0.2 text-[8px] font-bold border border-amber-500/30" title="Premios oficiales por copas y torneos ganados">Reglas</span>
+                        <span className="rounded bg-amber-500/20 text-amber-300 px-1 py-0.2 text-[8px] font-bold border border-amber-500/30" title="Premios oficiales devengados por copas y torneos">Oficiales</span>
                       </span>
                       <span className="font-mono text-white font-bold">{formatMoneyAmount(financials.competitionPrizesUSD || 0, leagueId)}</span>
                     </div>
                     <div className="h-1 w-full bg-stone-900 rounded-full overflow-hidden">
                       <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${Math.round(((financials.competitionPrizesUSD || 0) / Math.max(1, financials.totalRevenueUSD)) * 100)}%` }} />
                     </div>
+                    {(financials.competitionPrizesUSD || 0) > 0 && (
+                      <div className="mt-1.5 pl-2 border-l border-stone-800 space-y-0.5 text-[10px] bg-stone-900/30 p-1.5 rounded-r-md">
+                        {(financials.copaCentroamericanaPrizesUSD || 0) > 0 && (
+                          <div className="flex justify-between items-center">
+                            <span className="text-amber-300/90">🏆 Copa Centroamericana:</span>
+                            <span className="font-mono text-emerald-400 font-semibold">{formatMoneyAmount(financials.copaCentroamericanaPrizesUSD, leagueId)}</span>
+                          </div>
+                        )}
+                        {(financials.otherInternationalPrizesUSD || 0) > 0 && (
+                          <div className="flex justify-between items-center">
+                            <span className="text-blue-300/90">🌐 Otras Comp. Internacionales:</span>
+                            <span className="font-mono text-emerald-400 font-semibold">{formatMoneyAmount(financials.otherInternationalPrizesUSD, leagueId)}</span>
+                          </div>
+                        )}
+                        {(financials.nationalPrizesUSD || 0) > 0 && (
+                          <div className="flex justify-between items-center">
+                            <span className="text-emerald-300/90">🏅 Copas Nacionales / Liga:</span>
+                            <span className="font-mono text-emerald-400 font-semibold">{formatMoneyAmount(financials.nationalPrizesUSD, leagueId)}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div>
@@ -943,95 +996,16 @@ export const ClubDetailView: React.FC<ClubDetailViewProps> = ({
 
       {/* Player Modal when clicking player */}
       {selectedPlayerModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm animate-fadeIn">
-          <div className="w-full max-w-sm rounded-2xl border border-stone-800 bg-[#161624] p-6 text-white shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-stone-800 pb-3">
-              <div className="flex items-center gap-2">
-                <span className="text-2xl">{selectedPlayerModal.flag}</span>
-                <div>
-                  <h3 className="font-black text-white text-base">{selectedPlayerModal.name}</h3>
-                  <div className="text-xs text-stone-400">{selectedPlayerModal.position} • {selectedPlayerModal.nationality}</div>
-                </div>
-              </div>
-              <button onClick={() => setSelectedPlayerModal(null)} className="text-stone-400 hover:text-white">✕</button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 text-center">
-              <div className="bg-[#1c1c2e] p-3 rounded-xl border border-stone-800">
-                <div className="text-[10px] text-stone-400 font-bold uppercase">Media Global</div>
-                <div className="text-2xl font-black text-amber-400 mt-1">{selectedPlayerModal.rating}</div>
-              </div>
-              <div className="bg-[#1c1c2e] p-3 rounded-xl border border-stone-800">
-                <div className="text-[10px] text-stone-400 font-bold uppercase">Edad</div>
-                <div className="text-2xl font-black text-white mt-1">{selectedPlayerModal.age}</div>
-              </div>
-              <div className="bg-[#1c1c2e] p-3 rounded-xl border border-stone-800">
-                <div className="text-[10px] text-stone-400 font-bold uppercase">Valor Mercado</div>
-                <div className="text-sm font-black text-emerald-400 mt-1">{selectedPlayerModal.valueFormatted}</div>
-              </div>
-              <div className="bg-[#1c1c2e] p-3 rounded-xl border border-stone-800">
-                <div className="text-[10px] text-stone-400 font-bold uppercase">Salario Actual</div>
-                <div className="text-sm font-black text-stone-200 mt-1">{selectedPlayerModal.wageFormatted}</div>
-              </div>
-            </div>
-
-            {/* Agent info */}
-            {(() => {
-              const ag = selectedPlayerModal.agent || getPlayerAgent(selectedPlayerModal);
-              return (
-                <div className="rounded-xl bg-[#131320] p-3 border border-stone-800 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <div className="text-[10px] font-black uppercase text-indigo-400 flex items-center gap-1">
-                      <Briefcase className="h-3 w-3 text-indigo-400" /> Agente
-                    </div>
-                    <span className={`text-[9px] font-extrabold px-2 py-0.5 rounded-full border ${ag.badgeColor}`}>
-                      {ag.personalityLabel}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-6 h-6 rounded bg-indigo-700 text-white font-bold text-[10px] flex items-center justify-center">
-                        {ag.avatarSeed}
-                      </div>
-                      <div>
-                        <div className="text-xs font-bold text-white">{ag.name}</div>
-                        <div className="text-[10px] text-stone-400">{ag.agencyName}</div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {club.id !== selectedClub?.id ? (
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  onClick={() => {
-                    const p = selectedPlayerModal;
-                    setSelectedPlayerModal(null);
-                    handleOpenNegotiation(p);
-                  }}
-                  className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow transition-all active:scale-95"
-                >
-                  Fichar Futbolista
-                </button>
-                <button
-                  onClick={() => {
-                    setSelectedPlayerModal(null);
-                    if (onOpenTransfers) onOpenTransfers();
-                  }}
-                  className="py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs shadow transition-all active:scale-95"
-                >
-                  Otear en Mercado
-                </button>
-              </div>
-            ) : (
-              <div className="text-center text-xs py-2 bg-stone-900 rounded-xl border border-stone-800 text-emerald-400 font-extrabold">
-                ✓ Jugador de tu Plantilla
-              </div>
-            )}
-          </div>
-        </div>
+        <PlayerProfileModal
+          player={selectedPlayerModal}
+          onClose={() => setSelectedPlayerModal(null)}
+          currentClubName={club.name}
+          leagueId={club.leagueId}
+          onOfferTransfer={club.id !== selectedClub?.id ? (p) => {
+            setSelectedPlayerModal(null);
+            handleOpenNegotiation(p);
+          } : undefined}
+        />
       )}
 
       {/* Help Modal */}
