@@ -1,8 +1,10 @@
-import { ClubProfile, ScheduledMatch, TournamentRules } from '../types';
+import { ClubProfile, ScheduledMatch, TournamentRules, BlockedMatchRecord, CanonicalBlockedReason, BlockedMatchClubDiagnostic } from '../types';
 import { ALL_TOURNAMENT_RULES, ALL_DATABASE_CLUBS, ALL_NATIONAL_CUPS } from '../data/clubs';
 import { getCupTournamentData, findClubByNameOrHint, findRecordedMatchResult } from './cupTournamentEngine';
 import { getCompleteClubRoster, calculateStartingXIOvr, resolveStartingXI } from './players';
 import { detectAndReschedulePostponedMatches, applyPostponedMatchesToSchedule } from './matchRescheduler';
+import { determineMatchOutcome } from './matchEngine';
+import { getBlockedMatches } from './blockedMatchesManager';
 
 // Hash string to 32-bit integer for deterministic seeded randomness
 function hashString(str: string): number {
@@ -39,7 +41,7 @@ function getTeamXIOvr(club: ClubProfile | undefined | null): number {
   return club.rating || 62;
 }
 
-// Canonical score generator delegating directly to the Match Engine
+// Canonical score generator delegating directly to the Unified Match Engine (Phase 5.5)
 export function generateScore(
   home: ClubProfile | number, 
   away: ClubProfile | number, 
@@ -47,8 +49,10 @@ export function generateScore(
   _homeRedCards: number = 0,
   _awayRedCards: number = 0
 ): { homeGoals: number; awayGoals: number } {
-  const sim = simulateQuickScore(home, away, '', rng);
-  return { homeGoals: sim.homeGoals, awayGoals: sim.awayGoals };
+  const homeOvr = typeof home === 'number' ? home : getTeamXIOvr(home);
+  const awayOvr = typeof away === 'number' ? away : getTeamXIOvr(away);
+  const outcome = determineMatchOutcome(homeOvr, awayOvr, false, 0, 0, rng);
+  return { homeGoals: outcome.homeScore, awayGoals: outcome.awayScore };
 }
 
 // Helper to parse a match's date and time into a comparable timestamp value
@@ -322,6 +326,75 @@ export function getMatchCompetitionRound(match: { competitionRound?: number; rou
   return getCompetitionRound(match.round, match.competitionType as any, match.roundName);
 }
 
+/**
+ * Serializes a BlockedMatchRecord into a deterministic canonical representation
+ * containing every relevant property (identifiers, status, reason, teamWithIssue,
+ * diagnostic counts, ineligible/invalid player details, and timestamp).
+ */
+export function canonicalSerializeBlockedRecord(rec: BlockedMatchRecord | undefined): string {
+  if (!rec) return '';
+  const bd = rec.blockedDetails;
+  let detailsStr = '';
+  if (bd) {
+    const serializeDiag = (diag?: BlockedMatchClubDiagnostic) => {
+      if (!diag) return '';
+      const dup = (diag.duplicateIds || []).slice().sort().join(',');
+      const ir = (diag.invalidRatings || [])
+        .map(r => `${r.playerId}:${r.reason}:${r.invalidRating}`)
+        .sort()
+        .join(';');
+      const ip = (diag.invalidPositions || [])
+        .map(p => `${p.playerId}:${p.reason}:${p.invalidPosition}`)
+        .sort()
+        .join(';');
+      return `${diag.clubId}|${diag.eligibleCount}|${diag.ineligibleCount}|${diag.rosterDeficit ?? ''}|${diag.goalkeeperCount ?? ''}|dup:[${dup}]|ir:[${ir}]|ip:[${ip}]`;
+    };
+    detailsStr = `ts:${bd.timestamp || ''}|team:${bd.teamWithIssue || ''}|h:(${serializeDiag(bd.home)})|a:(${serializeDiag(bd.away)})`;
+  }
+  return `${rec.matchId}#${rec.status}#${rec.blockedReason}#${detailsStr}`;
+}
+
+// Deterministic state fingerprints for cache keying using multi-pass dual-hash (DJB2 + FNV-1a)
+export function computeBlockedFingerprint(blocked: Record<string, BlockedMatchRecord>): string {
+  const keys = Object.keys(blocked || {}).sort();
+  if (keys.length === 0) return '0';
+  let hash1 = 5381;
+  let hash2 = 2166136261;
+  let totalLen = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const rec = blocked[k];
+    const str = `${k}=>${canonicalSerializeBlockedRecord(rec)};`;
+    totalLen += str.length;
+    for (let j = 0; j < str.length; j++) {
+      const code = str.charCodeAt(j);
+      hash1 = ((hash1 * 33) ^ code) >>> 0;
+      hash2 = Math.imul(hash2 ^ code, 16777619) >>> 0;
+    }
+  }
+  return `${keys.length}_${totalLen}_${hash1.toString(36)}_${hash2.toString(36)}`;
+}
+
+export function computeRecordedFingerprint(recorded: Record<string, { homeScore: number; awayScore: number }>): string {
+  const keys = Object.keys(recorded || {}).sort();
+  if (keys.length === 0) return '0';
+  let hash1 = 5381;
+  let hash2 = 2166136261;
+  let totalLen = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const r = recorded[k];
+    const str = `${k}:${r?.homeScore ?? ''}-${r?.awayScore ?? ''};`;
+    totalLen += str.length;
+    for (let j = 0; j < str.length; j++) {
+      const code = str.charCodeAt(j);
+      hash1 = ((hash1 * 33) ^ code) >>> 0;
+      hash2 = Math.imul(hash2 ^ code, 16777619) >>> 0;
+    }
+  }
+  return `${keys.length}_${totalLen}_${hash1.toString(36)}_${hash2.toString(36)}`;
+}
+
 // Berger Round Robin Schedule Generator with Dynamic Season Shuffling & Intertwined Real-World Alternating Cups
 export function generateLeagueSchedule(
   leagueId: string,
@@ -331,13 +404,17 @@ export function generateLeagueSchedule(
   tournamentType: string = 'Apertura',
   gameSeed: number = 0,
   recordedResults: Record<string, { homeScore: number; awayScore: number }> = {},
-  userClubId?: string
+  userClubId?: string,
+  blockedMatches?: Record<string, BlockedMatchRecord>
 ): ScheduledMatch[] {
   if (!clubs || clubs.length < 2) return [];
 
-  // Generate stable cache key
-  const recKeysCount = Object.keys(recordedResults || {}).length;
-  const cacheKey = `${leagueId}_${currentRound}_${seasonYear}_${tournamentType}_${gameSeed}_${recKeysCount}_${clubs.length}_${userClubId || ''}`;
+  const resolvedBlocked = blockedMatches ?? getBlockedMatches();
+
+  // Generate deterministic stable cache key
+  const recFingerprint = computeRecordedFingerprint(recordedResults);
+  const blockedFingerprint = computeBlockedFingerprint(resolvedBlocked);
+  const cacheKey = `${leagueId}_${currentRound}_${seasonYear}_${tournamentType}_${gameSeed}_${recFingerprint}_${blockedFingerprint}_${clubs.length}_${userClubId || ''}`;
   if (scheduleCache.has(cacheKey)) {
     return scheduleCache.get(cacheKey)!;
   }
@@ -422,17 +499,14 @@ export function generateLeagueSchedule(
 
         const matchId = `match_${leagueId}_${seasonYear}_${tournamentType}_r${roundNumber}_${actualHome.id}_vs_${actualAway.id}`;
         const recorded = recordedResults[matchId];
+        const blocked = resolvedBlocked[matchId];
+        const isBlocked = !!blocked;
         
-        // Match status logic: User's Liga match is ONLY finished if explicitly recorded in recordedResults.
-        // CPU vs CPU Liga matches are finished automatically if roundNumber < currentRound.
+        // Match status logic: A match is ONLY FINISHED if explicitly recorded in recordedResults.
+        // Unrecorded matches (even from past rounds) are never assigned fake scores via generateScore().
         const isUserMatch = !!userClubId && (actualHome.id === userClubId || actualAway.id === userClubId);
-        const isFinished = !!recorded || (!isUserMatch && roundNumber < currentRound);
-        const isLive = roundNumber === currentRound && !recorded;
-
-        // Deterministic unique seed per match, season and tournament type
-        const matchSeed = hashString(`${leagueId}_${seasonYear}_${tournamentType}_r${roundNumber}_${actualHome.id}_vs_${actualAway.id}_seed${gameSeed}`);
-        const matchRng = createPRNG(matchSeed);
-        const { homeGoals, awayGoals } = generateScore(actualHome, actualAway, matchRng);
+        const isFinished = !isBlocked && !!recorded;
+        const isLive = !isBlocked && !isFinished && roundNumber === currentRound;
 
         const stadiumCap = parseInt(actualHome.stadiumCapacity.replace(/\D/g, '')) || 10000;
         const attendance = Math.round(stadiumCap * (0.45 + (actualHome.rating / 100) * 0.4));
@@ -452,10 +526,12 @@ export function generateLeagueSchedule(
           stadium: actualHome.stadium,
           competitionType: 'LIGA',
           competitionName: actualHome.leagueName || 'Liga Regular',
-          status: isFinished ? 'FINISHED' : (isLive ? 'LIVE' : 'SCHEDULED'),
-          homeScore: isFinished ? (recorded ? recorded.homeScore : homeGoals) : undefined,
-          awayScore: isFinished ? (recorded ? recorded.awayScore : awayGoals) : undefined,
-          attendance: isFinished || isLive ? attendance : undefined
+          status: isBlocked ? 'BLOCKED' : (isFinished ? 'FINISHED' : (isLive ? 'LIVE' : 'SCHEDULED')),
+          homeScore: isFinished ? recorded.homeScore : undefined,
+          awayScore: isFinished ? recorded.awayScore : undefined,
+          attendance: isFinished || isLive ? attendance : undefined,
+          blockedReason: isBlocked ? (blocked.blockedReason as CanonicalBlockedReason) : undefined,
+          blockedDetails: isBlocked ? blocked.blockedDetails : undefined
         });
       }
     }

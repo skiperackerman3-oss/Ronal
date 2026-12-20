@@ -1,5 +1,5 @@
 import { PlayerAgent, AgentPersonality, Player } from '../types';
-import { formatMoneyAmount } from './clubService';
+import { formatMoneyAmount } from './finance';
 
 // Deterministic pseudo random helper
 function pseudoRandom(seed: number): number {

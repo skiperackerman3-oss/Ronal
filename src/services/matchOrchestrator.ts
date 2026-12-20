@@ -39,6 +39,10 @@ import {
   ProgressionReport
 } from '../utils/players';
 import { simulateFullMatch } from '../utils/matchSimulator';
+import {
+  executeCanonicalCpuLeagueMatch,
+  isRegularSeasonLeagueMatch
+} from '../utils/canonicalMatchOrchestrator';
 import { recordMatchStats } from '../utils/playerStats';
 import {
   calculateRoundFinances,
@@ -56,6 +60,25 @@ import {
   simulateCupMatch,
   getSavedRecordedResults
 } from '../utils/cupTournamentEngine';
+import {
+  isShadowModeEnabled,
+  executeShadowMatchCpuLeague,
+  ShadowMatchDiagnostic,
+  getShadowDiagnostics,
+  clearShadowDiagnostics,
+  setShadowModeEnabled,
+  MAX_SHADOW_DIAGNOSTICS
+} from './shadowMatchService';
+
+export {
+  isShadowModeEnabled,
+  executeShadowMatchCpuLeague,
+  getShadowDiagnostics,
+  clearShadowDiagnostics,
+  setShadowModeEnabled,
+  MAX_SHADOW_DIAGNOSTICS
+};
+export type { ShadowMatchDiagnostic };
 
 export interface ProcessMatchRoundInput {
   selectedClub: ClubProfile;
@@ -113,6 +136,16 @@ export function recordSingleMatchResult(
   gameSeed: number
 ): Record<string, RecordedMatchResult> {
   const currentInStorage = getSavedRecordedResults();
+
+  // Inmutabilidad estricta: Si el partido ya cuenta con un resultado registrado en almacenamiento,
+  // se preserva intacto para evitar sobrescrituras por motores alternativos o llamadas redundantes.
+  if (
+    currentInStorage[matchId] &&
+    typeof currentInStorage[matchId].homeScore === 'number' &&
+    typeof currentInStorage[matchId].awayScore === 'number'
+  ) {
+    return currentInStorage;
+  }
   
   const extractedGoalEvents: GoalEventRecord[] | undefined = matchState
     ? matchState.events
@@ -240,7 +273,7 @@ export function processMatchRound(input: ProcessMatchRoundInput): ProcessMatchRo
   // Resolve match result if available
   let actualResult: RecordedMatchResult | undefined = matchResult;
   let activeMatchState: MatchState | undefined = latestCompletedMatchState;
-  if (!actualResult && actualMatch && actualMatch.status !== 'POSTPONED') {
+  if (!actualResult && actualMatch && actualMatch.status !== 'POSTPONED' && actualMatch.status !== 'BLOCKED') {
     const recorded = recordedResults[actualMatch.id];
     if (recorded) {
       actualResult = recorded;
@@ -250,26 +283,56 @@ export function processMatchRound(input: ProcessMatchRoundInput): ProcessMatchRo
       const isUserMatch = actualMatch.homeTeam.id === selectedClub.id || actualMatch.awayTeam.id === selectedClub.id;
 
       if (!isUserMatch) {
-        // Since it's an unplayed CPU match, generate realistic simulation through CANONICAL Match Engine!
-        const homeRoster = getCompleteClubRoster(actualMatch.homeTeam);
-        const awayRoster = getCompleteClubRoster(actualMatch.awayTeam);
-        const simRes = simulateFullMatch(actualMatch, homeRoster, awayRoster, selectedClub.id);
+        if (isRegularSeasonLeagueMatch(actualMatch)) {
+          // FASE 2.7 / 2.7.1: RUTA 1 OFICIAL — Motor Canónico exclusivamente para partido de Liga Regular CPU vs CPU
+          const canonicalRes = executeCanonicalCpuLeagueMatch({
+            cpuMatch: actualMatch,
+            selectedClub,
+            gameSeed,
+            seasonYear
+          });
 
-        const goalEvents: GoalEventRecord[] = simRes.matchState.events
-          .filter(e => e.type === 'goal')
-          .map(e => ({
-            minute: e.minute,
-            team: e.team,
-            scorerId: e.scorer?.id,
-            scorerName: e.scorer?.name || 'Jugador',
-            assistId: e.assist?.id,
-            assistName: e.assist?.name
-          }));
+          if (canonicalRes.status === 'SIMULATED') {
+            actualResult = {
+              homeScore: canonicalRes.homeScore!,
+              awayScore: canonicalRes.awayScore!,
+              goalEvents: canonicalRes.goalEvents
+            };
+            activeMatchState = canonicalRes.matchState;
+            recordSingleMatchResult(
+              actualMatch.id,
+              canonicalRes.homeScore!,
+              canonicalRes.awayScore!,
+              canonicalRes.matchState,
+              selectedClub,
+              gameSeed
+            );
+          }
+          // Si el partido queda BLOCKED, executeCanonicalCpuLeagueMatch persiste el estado en blocked_matches
+          // y no genera ningún marcador ficticio ni resultado en recordedResults.
+        } else {
+          // Partidos que NO son de liga regular (copas, torneos internacionales o playoffs entre CPUs)
+          // conservan estrictamente su simulación existente.
+          const homeRoster = getCompleteClubRoster(actualMatch.homeTeam);
+          const awayRoster = getCompleteClubRoster(actualMatch.awayTeam);
+          const simRes = simulateFullMatch(actualMatch, homeRoster, awayRoster, selectedClub.id);
 
-        actualResult = { homeScore: simRes.homeGoals, awayScore: simRes.awayGoals, goalEvents };
-        activeMatchState = simRes.matchState;
+          const goalEvents: GoalEventRecord[] = simRes.matchState.events
+            .filter(e => e.type === 'goal')
+            .map(e => ({
+              minute: e.minute,
+              team: e.team,
+              scorerId: e.scorer?.id,
+              scorerName: e.scorer?.name || 'Jugador',
+              assistId: e.assist?.id,
+              assistName: e.assist?.name
+            }));
 
-        recordSingleMatchResult(actualMatch.id, simRes.homeGoals, simRes.awayGoals, simRes.matchState, selectedClub, gameSeed);
+          actualResult = { homeScore: simRes.homeGoals, awayScore: simRes.awayGoals, goalEvents };
+          activeMatchState = simRes.matchState;
+
+          recordSingleMatchResult(actualMatch.id, simRes.homeGoals, simRes.awayGoals, simRes.matchState, selectedClub, gameSeed);
+        }
       }
     }
   }
@@ -339,16 +402,50 @@ export function processMatchRound(input: ProcessMatchRoundInput): ProcessMatchRo
     );
 
     const cpuMatches = schedule.filter(
-      m => (m.week ?? m.round) === gameRound && m.competitionType === 'LIGA' && m.status !== 'POSTPONED' && m.homeTeam.id !== selectedClub.id && m.awayTeam.id !== selectedClub.id
+      m => (m.week ?? m.round) === gameRound &&
+           isRegularSeasonLeagueMatch(m) &&
+           m.status !== 'POSTPONED' &&
+           m.status !== 'BLOCKED' &&
+           m.homeTeam.id !== selectedClub.id &&
+           m.awayTeam.id !== selectedClub.id
     );
 
     cpuMatches.forEach(cpuMatch => {
       const currentStorage = getSavedRecordedResults();
       if (!currentStorage[cpuMatch.id]) {
-        const homeRoster = getCompleteClubRoster(cpuMatch.homeTeam);
-        const awayRoster = getCompleteClubRoster(cpuMatch.awayTeam);
-        const simRes = simulateFullMatch(cpuMatch, homeRoster, awayRoster, selectedClub.id);
-        recordSingleMatchResult(cpuMatch.id, simRes.homeGoals, simRes.awayGoals, simRes.matchState, selectedClub, gameSeed);
+        // FASE 2.7: RUTA 2 OFICIAL — Motor Canónico para partidos de Liga CPU vs CPU en segundo plano
+        const canonicalRes = executeCanonicalCpuLeagueMatch({
+          cpuMatch,
+          selectedClub,
+          gameSeed,
+          seasonYear
+        });
+
+        if (canonicalRes.status === 'SIMULATED') {
+          recordSingleMatchResult(
+            cpuMatch.id,
+            canonicalRes.homeScore!,
+            canonicalRes.awayScore!,
+            canonicalRes.matchState,
+            selectedClub,
+            gameSeed
+          );
+
+          // Si el modo sombra está activado (para telemetría y pruebas de aislamiento), registrar diagnóstico
+          if (isShadowModeEnabled()) {
+            executeShadowMatchCpuLeague({
+              cpuMatch,
+              homeRoster: getCompleteClubRoster(cpuMatch.homeTeam),
+              awayRoster: getCompleteClubRoster(cpuMatch.awayTeam),
+              officialHomeScore: canonicalRes.homeScore!,
+              officialAwayScore: canonicalRes.awayScore!,
+              gameSeed,
+              seasonYear
+            });
+          }
+        }
+        // Si el partido queda BLOCKED, executeCanonicalCpuLeagueMatch persiste el bloqueo
+        // en blocked_matches y no se genera ningún resultado ficticio ni marcador en recordedResults.
       }
     });
   } catch (e) {

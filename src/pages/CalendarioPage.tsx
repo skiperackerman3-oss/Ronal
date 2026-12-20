@@ -14,7 +14,8 @@ import {
   RotateCcw,
   CheckCircle2,
   AlertCircle,
-  FastForward
+  FastForward,
+  RefreshCw
 } from 'lucide-react';
 import { useNavigation } from '../context/NavigationContext';
 import { ALL_LEAGUES, ALL_TOURNAMENT_RULES, ALL_DATABASE_CLUBS, NATIONAL_FEDERATIONS } from '../data/clubs';
@@ -23,6 +24,9 @@ import { computePlayoffBracket } from '../utils/playoffEngine';
 import { calculateLeagueStandings } from '../utils/standingsEngine';
 import { PlayoffBracketView } from '../components/common/PlayoffBracketView';
 import { ScheduledMatch, TournamentRules, ClubProfile } from '../types';
+import { translateBlockedReason } from '../utils/matchLineupAdapter';
+import { attemptUnblockMatch } from '../utils/blockedMatchesManager';
+import { getCompleteClubRoster } from '../utils/players';
 
 export const CalendarioPage: React.FC = () => {
   const {
@@ -38,7 +42,8 @@ export const CalendarioPage: React.FC = () => {
     getNextTournamentTitle,
     gameSeed,
     recordedResults,
-    inspectClub
+    inspectClub,
+    refreshClubState
   } = useNavigation();
 
   // Active viewing league (defaults to managed club's league)
@@ -86,6 +91,21 @@ export const CalendarioPage: React.FC = () => {
     };
   }, [activeLeagueId]);
 
+  const [scheduleRevision, setScheduleRevision] = useState<number>(0);
+  const [unblockFeedback, setUnblockFeedback] = useState<{ matchId: string; success: boolean; message: string } | null>(null);
+
+  const handleRetryUnblockMatch = (match: ScheduledMatch) => {
+    const homeRoster = getCompleteClubRoster(match.homeTeam);
+    const awayRoster = getCompleteClubRoster(match.awayTeam);
+    const result = attemptUnblockMatch(match, homeRoster, awayRoster);
+    setUnblockFeedback({ matchId: match.id, success: result.unblocked, message: result.message });
+    if (result.unblocked) {
+      setScheduleRevision(prev => prev + 1);
+      refreshClubState();
+      setSelectedMatch(prev => prev && prev.id === match.id ? { ...prev, status: 'SCHEDULED', blockedReason: undefined, blockedDetails: undefined } : prev);
+    }
+  };
+
   // Clubs belonging to active viewing league
   const leagueClubs = useMemo(() => {
     return ALL_DATABASE_CLUBS.filter(c => c.leagueId === activeLeagueId);
@@ -94,7 +114,7 @@ export const CalendarioPage: React.FC = () => {
   // Regular season schedule
   const regSchedule = useMemo(() => {
     return generateLeagueSchedule(activeLeagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults, selectedClub?.id);
-  }, [activeLeagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults, selectedClub?.id]);
+  }, [activeLeagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults, selectedClub?.id, scheduleRevision]);
 
   // Regular season standings for playoff seeding
   const standings = useMemo(() => {
@@ -542,7 +562,7 @@ export const CalendarioPage: React.FC = () => {
                           </div>
 
                           {/* Score / Status */}
-                          <div className="min-w-[70px] text-center">
+                          <div className="min-w-[90px] text-center">
                             {match.status === 'FINISHED' ? (
                               <div className="text-sm font-black font-mono px-2.5 py-1 rounded bg-stone-900 border border-stone-700 text-amber-400">
                                 {match.homeScore} - {match.awayScore}
@@ -550,6 +570,17 @@ export const CalendarioPage: React.FC = () => {
                             ) : match.status === 'LIVE' ? (
                               <div className="text-xs font-black uppercase px-2 py-1 rounded bg-red-900/90 text-white animate-pulse border border-red-500">
                                 {match.homeScore !== undefined ? `${match.homeScore} - ${match.awayScore}` : 'HOY'}
+                              </div>
+                            ) : match.status === 'BLOCKED' ? (
+                              <div className="flex flex-col items-center">
+                                <span className="text-[10px] font-black px-2 py-0.5 rounded bg-red-950 border border-red-600 text-red-300 uppercase tracking-tight">
+                                  🔒 BLOQUEADO
+                                </span>
+                                {match.blockedReason && (
+                                  <span className="text-[9px] text-stone-400 mt-0.5 max-w-[110px] truncate" title={translateBlockedReason(match.blockedReason)}>
+                                    {translateBlockedReason(match.blockedReason)}
+                                  </span>
+                                )}
                               </div>
                             ) : (
                               <div className="text-xs font-mono font-bold text-stone-400 px-2 py-1 rounded bg-stone-900 border border-stone-800">
@@ -862,10 +893,16 @@ export const CalendarioPage: React.FC = () => {
                   <div className="text-2xl font-black font-mono text-amber-400">
                     {selectedMatch.homeScore} - {selectedMatch.awayScore}
                   </div>
+                ) : selectedMatch.status === 'BLOCKED' ? (
+                  <div className="text-xs font-black px-2.5 py-1 rounded-lg bg-red-950 border border-red-600 text-red-300 uppercase">
+                    🔒 BLOQUEADO
+                  </div>
                 ) : (
                   <div className="text-lg font-black text-red-500 uppercase">VS</div>
                 )}
-                <div className="text-[10px] text-stone-400 mt-1">{selectedMatch.status === 'FINISHED' ? 'Finalizado' : 'Programado'}</div>
+                <div className="text-[10px] text-stone-400 mt-1">
+                  {selectedMatch.status === 'FINISHED' ? 'Finalizado' : selectedMatch.status === 'BLOCKED' ? (selectedMatch.blockedReason ? translateBlockedReason(selectedMatch.blockedReason) : 'Bloqueado') : 'Programado'}
+                </div>
               </div>
 
               <div className="text-center w-28">
@@ -950,9 +987,31 @@ export const CalendarioPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="pt-2 border-t border-stone-800">
+            <div className="pt-2 border-t border-stone-800 space-y-2">
+              {selectedMatch.status === 'BLOCKED' && (
+                <>
+                  {unblockFeedback && unblockFeedback.matchId === selectedMatch.id && (
+                    <div className={`p-2 rounded-xl text-xs font-bold text-center ${
+                      unblockFeedback.success ? 'bg-emerald-950/70 border border-emerald-600 text-emerald-300' : 'bg-red-950/70 border border-red-600 text-red-300'
+                    }`}>
+                      {unblockFeedback.message}
+                    </div>
+                  )}
+                  <button
+                    id="btn-calendario-retry-unblock"
+                    onClick={() => handleRetryUnblockMatch(selectedMatch)}
+                    className="w-full flex items-center justify-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-500 py-2.5 text-xs font-black uppercase tracking-wider text-white shadow-md transition-all cursor-pointer"
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                    <span>Reintentar Validación de Alineación</span>
+                  </button>
+                </>
+              )}
               <button
-                onClick={() => setSelectedMatch(null)}
+                onClick={() => {
+                  setSelectedMatch(null);
+                  setUnblockFeedback(null);
+                }}
                 className="w-full rounded-xl bg-stone-800 py-2.5 text-xs font-bold text-stone-300 hover:bg-stone-700 transition-colors cursor-pointer"
               >
                 Cerrar Detalle

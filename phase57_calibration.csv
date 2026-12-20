@@ -1,0 +1,7 @@
+binName,matchCount,realHome_pct,realDraw_pct,realAway_pct,modelHome_pct,modelDraw_pct,modelAway_pct,brierScore,realAvgHomeGoals,realAvgAwayGoals,modelLambdaH,modelLambdaA,realBlowout3plusH_pct,modelBlowout3plusH_pct,realBlowout3plusA_pct,modelBlowout3plusA_pct
+Heavy Away Fav (Delta <= -10),514,15.37,22.37,62.26,16.26,21.33,62.41,0.5389,0.92,2.00,1.06,2.20,1.36,1.71,17.70,21.37
+Mod Away Fav (-9 to -4),1103,30.64,27.56,41.80,28.96,26.81,44.23,0.6564,1.26,1.47,1.26,1.61,5.08,4.26,7.80,9.62
+Even Match (-3 to +3),1648,48.73,27.49,23.79,46.89,29.19,23.92,0.6311,1.59,1.07,1.44,0.96,9.65,9.18,2.18,2.39
+Mod Home Fav (+4 to +9),688,68.46,19.91,11.63,65.95,21.60,12.46,0.4791,2.15,0.86,2.07,0.80,21.51,21.94,0.87,0.88
+Strong Home Fav (+10 to +15),169,81.07,15.38,3.55,79.30,14.67,6.03,0.3189,2.70,0.75,2.63,0.63,32.54,36.54,0.00,0.28
+Heavy Home Fav (Delta >= +16),8,100.00,0.00,0.00,89.59,8.26,2.15,0.0181,4.38,0.00,3.25,0.44,62.50,53.76,0.00,0.05

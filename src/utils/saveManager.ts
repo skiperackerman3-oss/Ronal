@@ -4,18 +4,41 @@
  * across different game saves or sessions by isolating keys by active game seed.
  */
 
+let inMemoryActiveSeed: string | null = null;
+
+export function setActiveGameSeed(seed: string | null): void {
+  inMemoryActiveSeed = seed && seed.trim().length > 0 ? seed.trim() : null;
+  clearStorageCache();
+}
+
+export function hasActiveGame(): boolean {
+  if (inMemoryActiveSeed && inMemoryActiveSeed !== 'default_save') {
+    return true;
+  }
+  try {
+    const saved = localStorage.getItem('cm_game_seed');
+    const savedClub = localStorage.getItem('cm_saved_club');
+    return Boolean(saved && saved.trim().length > 0 && saved !== 'default_save' && savedClub);
+  } catch {
+    return false;
+  }
+}
+
 export function getActiveGameSeed(): string {
+  if (inMemoryActiveSeed && inMemoryActiveSeed.trim().length > 0) {
+    return inMemoryActiveSeed.trim();
+  }
   try {
     const saved = localStorage.getItem('cm_game_seed');
     if (saved && saved.trim().length > 0) {
       return saved.trim();
     }
   } catch {}
-  return 'default_save';
+  return '';
 }
 
 export function getSaveStorageKey(baseKey: string): string {
-  const seed = getActiveGameSeed();
+  const seed = getActiveGameSeed() || 'default_save';
   return `cm_${seed}_${baseKey}`;
 }
 
@@ -26,6 +49,10 @@ export function clearStorageCache(): void {
 }
 
 export function getItemForCurrentSave(baseKey: string): string | null {
+  const seed = getActiveGameSeed();
+  if (!seed || seed === 'default_save') {
+    return null;
+  }
   const key = getSaveStorageKey(baseKey);
   if (storageCache.has(key)) {
     return storageCache.get(key) ?? null;
@@ -40,12 +67,12 @@ export function getItemForCurrentSave(baseKey: string): string | null {
 }
 
 /**
- * Frees up local storage by removing obsolete duplicate keys, orphaned saves,
- * and large non-essential transient caches.
+ * Frees up local storage by removing duplicate transient caches without deleting existing game saves.
  */
 export function purgeObsoleteStorageKeys(): void {
   try {
     const currentSeed = getActiveGameSeed();
+    if (!currentSeed || currentSeed === 'default_save') return;
     const currentPrefix = `cm_${currentSeed}_`;
     const keysToRemove: string[] = [];
 
@@ -53,14 +80,10 @@ export function purgeObsoleteStorageKeys(): void {
       const key = localStorage.key(i);
       if (!key) continue;
 
-      // 1. Remove keys from older seeds to avoid filling up the 5MB browser quota
+      // Only purge non-essential transient cache entries of the CURRENT seed if needed
       if (
-        key.startsWith('cm_') &&
-        !key.startsWith(currentPrefix) &&
-        key !== 'cm_game_seed' &&
-        key !== 'cm_saved_club' &&
-        key !== 'cm_season_year' &&
-        key !== 'cm_tournament_type'
+        key.startsWith(`${currentPrefix}transient_`) ||
+        key.startsWith(`${currentPrefix}temp_`)
       ) {
         keysToRemove.push(key);
       }
@@ -76,6 +99,10 @@ export function purgeObsoleteStorageKeys(): void {
 }
 
 export function setItemForCurrentSave(baseKey: string, value: string): void {
+  const seed = getActiveGameSeed();
+  if (!seed || seed === 'default_save') {
+    return;
+  }
   const key = getSaveStorageKey(baseKey);
   storageCache.set(key, value);
   try {
@@ -91,18 +118,21 @@ export function setItemForCurrentSave(baseKey: string, value: string): void {
         (err.message && err.message.includes('quota')));
 
     if (isQuotaError) {
-      // Proactively purge obsolete keys from older games and duplicate cup states
       purgeObsoleteStorageKeys();
       try {
         localStorage.setItem(key, value);
       } catch (retryErr) {
-        // If still exceeding, fail silently to prevent application crashes
+        // Fail gracefully
       }
     }
   }
 }
 
 export function removeItemForCurrentSave(baseKey: string): void {
+  const seed = getActiveGameSeed();
+  if (!seed || seed === 'default_save') {
+    return;
+  }
   try {
     const key = getSaveStorageKey(baseKey);
     storageCache.delete(key);

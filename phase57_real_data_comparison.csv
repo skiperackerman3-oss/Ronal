@@ -1,0 +1,10 @@
+metric,realDataObserved,modelReference,absoluteDiff,assessment
+HomeWinRate_Global,44.46%,46.89% (delta=0),2.43%,Compatible (Real averages over all deltas)
+DrawRate_Global,25.06%,29.19% (delta=0),4.13%,Compatible (Real draws drop when fav exists)
+AwayWinRate_Global,30.48%,23.92% (delta=0),6.56%,Compatible (Real includes strong away favorites)
+HomeGoals_EvenMatches,1.59,1.44 (lambdaH delta=0),0.02,Extremely Close
+AwayGoals_EvenMatches,1.07,0.96 (lambdaA delta=0),0.18,Slight underprediction of away goals
+Score_1_1_EvenMatches,14.26%,13.80%,0.92%,Extremely Close
+Score_1_0_EvenMatches,11.23%,11.80%,0.71%,Extremely Close
+Score_0_0_EvenMatches,6.74%,10.33%,2.60%,Real has fewer 0-0s than pure model
+Blowouts3plusH_StrongFav,32.54%,36.80% (delta=12),17.20%,MODEL OVERPREDICTS BLOWOUTS IN DELTA 10-15

@@ -23,7 +23,23 @@ export function isCentralAmericanLeague(leagueId: string): boolean {
   return CENTRAL_AMERICAN_LEAGUES.includes(leagueId?.toLowerCase());
 }
 
-export const registry: { getCompleteRoster?: (club: ClubProfile) => any[] } = {};
+export const registry: { getCompleteRoster?: (club: ClubProfile) => any[]; allClubs?: ClubProfile[] } = {};
+
+// Currency format helper adapting to global Euro standard
+export function formatMoneyAmount(amountUSD: number, _leagueId?: string): string {
+  const currencySymbol = '€';
+
+  if (Math.abs(amountUSD) >= 1_000_000_000) {
+    return `${currencySymbol}${(amountUSD / 1_000_000_000).toFixed(1)}B`;
+  }
+  if (Math.abs(amountUSD) >= 1_000_000) {
+    return `${currencySymbol}${(amountUSD / 1_000_000).toFixed(1)}M`;
+  }
+  if (Math.abs(amountUSD) >= 1_000) {
+    return `${currencySymbol}${(amountUSD / 1_000).toFixed(0)}K`;
+  }
+  return `${currencySymbol}${amountUSD}`;
+}
 
 export const LEAGUE_ECONOMIES: Record<string, LeagueEconomyConfig> = {
   guatemala: {

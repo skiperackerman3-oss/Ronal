@@ -148,6 +148,11 @@ export function detectAndReschedulePostponedMatches(
 
   // 1. Identify matches that should be marked POSTPONED
   schedule.forEach(m => {
+    if (m.status === 'BLOCKED') {
+      // Un partido bloqueado queda inmune: ni se posterga ni altera registros existentes
+      return;
+    }
+
     const isRecorded = !!recordedResults[m.id];
     if (isRecorded || m.status === 'FINISHED') {
       if (postponedMap[m.id] && postponedMap[m.id].status !== 'SCHEDULED') {
@@ -260,6 +265,7 @@ export function applyPostponedMatchesToSchedule(
   recordedResults: Record<string, { homeScore: number; awayScore: number }>
 ): ScheduledMatch[] {
   return schedule.map(m => {
+    if (m.status === 'BLOCKED') return m;
     const rec = postponedMap[m.id];
     if (!rec) return m;
 

@@ -1,0 +1,4 @@
+category,sampleSize,realFavoriteWin_pct,realDraw_pct,realUpset_pct,modelFavWin_pct,modelDraw_pct,modelUpset_pct,diffUpsetRate
+Moderate Home Fav (+4 to +9),688,68.46,19.91,11.63,65.95,21.60,12.46,-0.83
+Strong Home Fav (+10 to +15),169,81.07,15.38,3.55,79.30,14.67,6.03,-2.48
+Away Fav (Delta <= -6),1158,53.37,25.39,21.24,50.69,25.18,24.13,-2.89

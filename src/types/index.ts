@@ -108,6 +108,30 @@ export interface TournamentRules {
   tiebreakers: string[];
 }
 
+import type {
+  LineupResolutionStatus,
+  CanonicalBlockedReason,
+  InvalidPlayerPositionDetail,
+  InvalidPlayerRatingDetail,
+  IneligiblePlayerDetail,
+  BlockedMatchClubDiagnostic,
+  BlockedMatchDetails,
+  BlockedMatchRecord
+} from './match';
+
+export type {
+  LineupResolutionStatus,
+  CanonicalBlockedReason,
+  InvalidPlayerPositionDetail,
+  InvalidPlayerRatingDetail,
+  IneligiblePlayerDetail,
+  BlockedMatchClubDiagnostic,
+  BlockedMatchDetails,
+  BlockedMatchRecord
+};
+
+
+
 export interface ScheduledMatch {
   id: string;
   leagueId: string;
@@ -121,7 +145,7 @@ export interface ScheduledMatch {
   stadium: string;
   competitionType: 'LIGA' | 'COPA_NACIONAL' | 'INTERNACIONAL';
   competitionName: string;
-  status: 'SCHEDULED' | 'POSTPONED' | 'LIVE' | 'FINISHED';
+  status: 'SCHEDULED' | 'POSTPONED' | 'LIVE' | 'FINISHED' | 'BLOCKED';
   homeScore?: number;
   awayScore?: number;
   attendance?: number;
@@ -132,6 +156,8 @@ export interface ScheduledMatch {
   rescheduledRound?: number;
   wasPostponed?: boolean;
   isNeutral?: boolean;
+  blockedReason?: CanonicalBlockedReason;
+  blockedDetails?: BlockedMatchDetails;
 }
 
 export interface CupBracketMatch {

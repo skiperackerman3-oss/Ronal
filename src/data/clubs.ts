@@ -1,4 +1,5 @@
 import { ClubProfile, GridMenuItem, LeagueInfo } from '../types';
+import { registry } from '../utils/finance';
 import {
   ALL_LEAGUES,
   ALL_DATABASE_CLUBS,
@@ -37,6 +38,8 @@ export const SPAIN_LEAGUE_CLUBS: ClubProfile[] = ALL_DATABASE_CLUBS.filter(c => 
 
 export const ALL_CLUBS: ClubProfile[] = ALL_DATABASE_CLUBS;
 export const CENTRAL_CLUBS: ClubProfile[] = ALL_DATABASE_CLUBS;
+
+registry.allClubs = ALL_DATABASE_CLUBS;
 
 
 export const GRID_MENU_ITEMS: GridMenuItem[] = [

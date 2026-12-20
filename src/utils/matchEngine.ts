@@ -39,188 +39,265 @@ export function createPRNG(seed: number): () => number {
 }
 
 // ----------------------------------------------------
-// CANONICAL 1X2 MATCH PROBABILITIES ENGINE (Audit Verified)
+// FASE 5.5 — MOTOR UNIFICADO DE MARCADORES (POISSON + DIXON-COLES)
 // ----------------------------------------------------
 
-export function calculateMatchProbabilities(
-  ovrHome: number,
-  ovrAway: number,
-  isNeutral: boolean = false,
-  redCardsHome: number = 0,
-  redCardsAway: number = 0
-): Probabilities1X2 {
-  const d = ovrHome - ovrAway;
+export const PHASE55_CONSTANTS = {
+  K: 10,
+  HOME_ELO: 35,
+  GD_MAX: 4.8,
+  D_SCALE: 350,
+  T0: 2.40,
+  T_BUMP: 2.80,
+  T_SCALE: 325,
+  RHO: -0.10,
+  MIN_LAMBDA: 0.05
+} as const;
 
-  // 1. OVR COMPONENT
-  const P_ovr_D = 0.28 * Math.exp(-Math.pow(d / 15, 2));
-  const f_d = 1 / (1 + Math.exp(-d / 8));
-  const P_ovr_H = (1 - P_ovr_D) * f_d;
-  const P_ovr_A = (1 - P_ovr_D) * (1 - f_d);
-
-  // 2. LOCALITY COMPONENT
-  let P_local_H = 0;
-  let P_local_D = 0;
-  let P_local_A = 0;
-
-  if (isNeutral) {
-    P_local_H = 0.37;
-    P_local_D = 0.26;
-    P_local_A = 0.37;
-  } else {
-    P_local_H = 1.0;
-    P_local_D = 0.0;
-    P_local_A = 0.0;
-  }
-
-  // 3. DAVID VS GOLIAT COMPONENT
-  const s = Math.min(1, Math.max(0, (Math.abs(d) - 4) / 2));
-  let P_dg_H = 0;
-  let P_dg_D = 0;
-  let P_dg_A = 0;
-
-  if (d >= 0) {
-    P_dg_H = (1 - s) * 0.37 + s * 0.15;
-    P_dg_D = (1 - s) * 0.26 + s * 0.25;
-    P_dg_A = (1 - s) * 0.37 + s * 0.60;
-  } else {
-    P_dg_H = (1 - s) * 0.37 + s * 0.60;
-    P_dg_D = (1 - s) * 0.26 + s * 0.25;
-    P_dg_A = (1 - s) * 0.37 + s * 0.15;
-  }
-
-  // 4. COMBINATION
-  const hasExpulsions = redCardsHome > 0 || redCardsAway > 0;
-  let P_final_H = 0;
-  let P_final_D = 0;
-  let P_final_A = 0;
-
-  if (!hasExpulsions) {
-    // 80% OVR | 10% Localía | 10% David/Goliat
-    P_final_H = 0.80 * P_ovr_H + 0.10 * P_local_H + 0.10 * P_dg_H;
-    P_final_D = 0.80 * P_ovr_D + 0.10 * P_local_D + 0.10 * P_dg_D;
-    P_final_A = 0.80 * P_ovr_A + 0.10 * P_local_A + 0.10 * P_dg_A;
-  } else {
-    // 70% OVR | 10% Numerical Superiority | 10% Localía | 10% David/Goliat
-    let P_num_H = 0;
-    let P_num_D = 0;
-    let P_num_A = 0;
-
-    if (redCardsHome === 0 && redCardsAway === 1) {
-      P_num_H = 0.90;
-      P_num_D = 0.10;
-      P_num_A = 0.00;
-    } else if (redCardsHome === 1 && redCardsAway === 0) {
-      P_num_H = 0.00;
-      P_num_D = 0.10;
-      P_num_A = 0.90;
-    } else {
-      P_num_H = 0.37;
-      P_num_D = 0.26;
-      P_num_A = 0.37;
-    }
-
-    P_final_H = 0.70 * P_ovr_H + 0.10 * P_num_H + 0.10 * P_local_H + 0.10 * P_dg_H;
-    P_final_D = 0.70 * P_ovr_D + 0.10 * P_num_D + 0.10 * P_local_D + 0.10 * P_dg_D;
-    P_final_A = 0.70 * P_ovr_A + 0.10 * P_num_A + 0.10 * P_local_A + 0.10 * P_dg_A;
-  }
-
-  // Force exact sum normalization to protect against 1e-12 precision drift
-  const sum = P_final_H + P_final_D + P_final_A;
-  return {
-    H: P_final_H / sum,
-    D: P_final_D / sum,
-    A: P_final_A / sum
-  };
+export interface Phase55Parameters {
+  deltaOvr: number;
+  dStrength: number;
+  dMatch: number;
+  gd: number;
+  t: number;
+  lambdaH: number;
+  lambdaA: number;
+  truncationLoss: number;
 }
 
-// ----------------------------------------------------
-// SELECTION OF THE DETERMINISTIC RESULT
-// ----------------------------------------------------
+export interface MatchScoreCell {
+  homeGoals: number;
+  awayGoals: number;
+  probRaw: number;
+  probDC: number;
+  probNormalized: number;
+}
+
+export interface MatchScoreMatrix {
+  parameters: Phase55Parameters;
+  cells: MatchScoreCell[][]; // 16x16
+  probabilities1X2: Probabilities1X2;
+  tau: { tau00: number; tau10: number; tau01: number; tau11: number };
+}
 
 export interface MatchSimulationOutcome {
   outcome: 'HOME' | 'DRAW' | 'AWAY';
   homeScore: number;
   awayScore: number;
   probabilities: Probabilities1X2;
+  lambdaH?: number;
+  lambdaA?: number;
+  truncationLoss?: number;
 }
 
+export function factorial(n: number): number {
+  if (n <= 1) return 1;
+  let res = 1;
+  for (let i = 2; i <= n; i++) res *= i;
+  return res;
+}
+
+export function poisson(k: number, lambda: number): number {
+  return Math.exp(-lambda) * Math.pow(lambda, k) / factorial(k);
+}
+
+/**
+ * Generates the full 16x16 score matrix according to Phase 5.5 specifications:
+ * Starting XI OVR -> ΔOVR -> D_strength -> D_match -> GD -> T -> λH / λA -> Poisson -> Dixon-Coles -> 16x16 matrix
+ */
+export function generatePhase55Matrix(
+  ovrHome: number,
+  ovrAway: number,
+  isNeutral: boolean = false
+): MatchScoreMatrix {
+  const K = PHASE55_CONSTANTS.K;
+  const HOME_ELO = isNeutral ? 0 : PHASE55_CONSTANTS.HOME_ELO;
+  const GD_MAX = PHASE55_CONSTANTS.GD_MAX;
+  const D_SCALE = PHASE55_CONSTANTS.D_SCALE;
+  const T0 = PHASE55_CONSTANTS.T0;
+  const T_BUMP = PHASE55_CONSTANTS.T_BUMP;
+  const T_SCALE = PHASE55_CONSTANTS.T_SCALE;
+  const rho = PHASE55_CONSTANTS.RHO;
+  const MIN_LAMBDA = PHASE55_CONSTANTS.MIN_LAMBDA;
+
+  // 1. ΔOVR
+  const deltaOvr = ovrHome - ovrAway;
+
+  // 2. D_strength = 10 * ΔOVR
+  const dStrength = K * deltaOvr;
+
+  // 3. D_match = D_strength + HOME_ELO
+  const dMatch = dStrength + HOME_ELO;
+
+  // 4. GD = 4.8 * tanh(D_match / 350)
+  const gd = GD_MAX * Math.tanh(dMatch / D_SCALE);
+
+  // 5. T = 2.40 + 2.80 * (1 - exp(-abs(D_strength) / 325))
+  const t = T0 + T_BUMP * (1 - Math.exp(-Math.abs(dStrength) / T_SCALE));
+
+  // 6. λH_raw / λA_raw
+  const lambdaHRaw = (t + gd) / 2;
+  const lambdaARaw = (t - gd) / 2;
+
+  // 7. λH / λA clamped to MIN_LAMBDA (0.05)
+  const lambdaH = Math.max(MIN_LAMBDA, lambdaHRaw);
+  const lambdaA = Math.max(MIN_LAMBDA, lambdaARaw);
+
+  // 8. Dixon-Coles tau
+  const tau00 = 1 - lambdaH * lambdaA * rho;
+  const tau10 = 1 + lambdaA * rho;
+  const tau01 = 1 + lambdaH * rho;
+  const tau11 = 1 - rho;
+
+  // Check tau > 0 for all corrected cells
+  if (tau00 <= 0 || tau10 <= 0 || tau01 <= 0 || tau11 <= 0) {
+    throw new Error(
+      `[Phase 5.5 Match Engine] Dixon-Coles tau non-positive: tau00=${tau00}, tau10=${tau10}, tau01=${tau01}, tau11=${tau11}`
+    );
+  }
+
+  // 9. Matrix 16x16 (0..15 x 0..15 = 256 cells)
+  const cells: MatchScoreCell[][] = [];
+  let sumPoisson = 0;
+  let sumDC = 0;
+
+  for (let h = 0; h <= 15; h++) {
+    cells[h] = [];
+    const pH = poisson(h, lambdaH);
+    for (let a = 0; a <= 15; a++) {
+      const pA = poisson(a, lambdaA);
+      const probRaw = pH * pA;
+      sumPoisson += probRaw;
+
+      let tau = 1;
+      if (h === 0 && a === 0) tau = tau00;
+      else if (h === 1 && a === 0) tau = tau10;
+      else if (h === 0 && a === 1) tau = tau01;
+      else if (h === 1 && a === 1) tau = tau11;
+
+      const probDC = probRaw * tau;
+      sumDC += probDC;
+
+      cells[h][a] = {
+        homeGoals: h,
+        awayGoals: a,
+        probRaw,
+        probDC,
+        probNormalized: 0
+      };
+    }
+  }
+
+  // 10. Truncation loss before normalization
+  const truncationLoss = 1 - sumPoisson;
+
+  // 11. Normalization & 1X2 derivation
+  let pH = 0;
+  let pD = 0;
+  let pA = 0;
+
+  for (let h = 0; h <= 15; h++) {
+    for (let a = 0; a <= 15; a++) {
+      const pNorm = cells[h][a].probDC / sumDC;
+      cells[h][a].probNormalized = pNorm;
+      if (h > a) pH += pNorm;
+      else if (h === a) pD += pNorm;
+      else pA += pNorm;
+    }
+  }
+
+  return {
+    parameters: {
+      deltaOvr,
+      dStrength,
+      dMatch,
+      gd,
+      t,
+      lambdaH,
+      lambdaA,
+      truncationLoss
+    },
+    cells,
+    probabilities1X2: {
+      H: pH,
+      D: pD,
+      A: pA
+    },
+    tau: { tau00, tau10, tau01, tau11 }
+  };
+}
+
+/**
+ * Returns analytical 1X2 probabilities derived from the Phase 5.5 score matrix.
+ */
+export function calculateMatchProbabilities(
+  ovrHome: number,
+  ovrAway: number,
+  isNeutral: boolean = false,
+  _redCardsHome: number = 0,
+  _redCardsAway: number = 0
+): Probabilities1X2 {
+  const matrix = generatePhase55Matrix(ovrHome, ovrAway, isNeutral);
+  return matrix.probabilities1X2;
+}
+
+/**
+ * CANONICAL CENTRAL SCORE GENERATOR — PHASE 5.5
+ * Samples directly from the 256-cell (16x16) bivariate distribution.
+ * Derives 1X2 outcome from the generated score.
+ */
 export function determineMatchOutcome(
   ovrHome: number,
   ovrAway: number,
   isNeutral: boolean = false,
-  redCardsHome: number = 0,
-  redCardsAway: number = 0,
-  rand: () => number
+  _redCardsHome: number = 0,
+  _redCardsAway: number = 0,
+  rand?: () => number
 ): MatchSimulationOutcome {
-  const probs = calculateMatchProbabilities(ovrHome, ovrAway, isNeutral, redCardsHome, redCardsAway);
-  
-  const r = rand();
+  const matrix = generatePhase55Matrix(ovrHome, ovrAway, isNeutral);
+  const rng = rand || Math.random;
+
+  const r = rng();
+  let cumulative = 0;
+  let selectedHomeScore = 0;
+  let selectedAwayScore = 0;
+  let found = false;
+
+  for (let h = 0; h <= 15; h++) {
+    for (let a = 0; a <= 15; a++) {
+      cumulative += matrix.cells[h][a].probNormalized;
+      if (!found && r <= cumulative) {
+        selectedHomeScore = h;
+        selectedAwayScore = a;
+        found = true;
+        break;
+      }
+    }
+    if (found) break;
+  }
+
+  if (!found) {
+    selectedHomeScore = matrix.cells[15][15].homeGoals;
+    selectedAwayScore = matrix.cells[15][15].awayGoals;
+  }
+
   let outcome: 'HOME' | 'DRAW' | 'AWAY';
-  if (r < probs.H) {
+  if (selectedHomeScore > selectedAwayScore) {
     outcome = 'HOME';
-  } else if (r < probs.H + probs.D) {
+  } else if (selectedHomeScore === selectedAwayScore) {
     outcome = 'DRAW';
   } else {
     outcome = 'AWAY';
   }
 
-  let homeScore = 0;
-  let awayScore = 0;
-
-  if (outcome === 'DRAW') {
-    const rDraw = rand();
-    if (rDraw < 0.35) {
-      homeScore = 0;
-      awayScore = 0;
-    } else if (rDraw < 0.80) {
-      homeScore = 1;
-      awayScore = 1;
-    } else if (rDraw < 0.95) {
-      homeScore = 2;
-      awayScore = 2;
-    } else {
-      homeScore = 3;
-      awayScore = 3;
-    }
-  } else {
-    const rDiff = rand();
-    let diff = 1;
-    if (rDiff < 0.60) {
-      diff = 1;
-    } else if (rDiff < 0.85) {
-      diff = 2;
-    } else if (rDiff < 0.95) {
-      diff = 3;
-    } else {
-      diff = 4;
-    }
-
-    const rLoser = rand();
-    let loserGoals = 0;
-    if (rLoser < 0.50) {
-      loserGoals = 0;
-    } else if (rLoser < 0.85) {
-      loserGoals = 1;
-    } else if (rLoser < 0.97) {
-      loserGoals = 2;
-    } else {
-      loserGoals = 3;
-    }
-
-    if (outcome === 'HOME') {
-      homeScore = loserGoals + diff;
-      awayScore = loserGoals;
-    } else {
-      homeScore = loserGoals;
-      awayScore = loserGoals + diff;
-    }
-  }
-
   return {
     outcome,
-    homeScore,
-    awayScore,
-    probabilities: probs
+    homeScore: selectedHomeScore,
+    awayScore: selectedAwayScore,
+    probabilities: matrix.probabilities1X2,
+    lambdaH: matrix.parameters.lambdaH,
+    lambdaA: matrix.parameters.lambdaA,
+    truncationLoss: matrix.parameters.truncationLoss
   };
 }
 

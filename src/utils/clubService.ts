@@ -1,12 +1,13 @@
 import { ClubProfile, Player } from '../types';
-import { LEAGUE_ECONOMIES, calculateClubFinancials, parseFormattedCurrency, parseCapacity } from './finance';
+import { LEAGUE_ECONOMIES, calculateClubFinancials, parseFormattedCurrency, parseCapacity, formatMoneyAmount, registry } from './finance';
 import { getCompleteClubRoster } from './players';
 import { getItemForCurrentSave, setItemForCurrentSave } from './saveManager';
-import { ALL_DATABASE_CLUBS } from '../data/clubs';
 import { isSameTeam } from './cupTournamentEngine';
 import { getTrainingLevelConfig } from './trainingService';
 import { getMedicalLevelConfig } from './medicalService';
 import { getClubFinancialLogs } from '../services/treasuryService';
+
+export { formatMoneyAmount };
 
 export interface ClubFacility {
   level: number;
@@ -107,22 +108,6 @@ function hashSeed(str: string): number {
     hash |= 0;
   }
   return Math.abs(hash);
-}
-
-// Currency format helper adapting to global Euro standard
-export function formatMoneyAmount(amountUSD: number, _leagueId?: string): string {
-  const currencySymbol = '€';
-
-  if (Math.abs(amountUSD) >= 1_000_000_000) {
-    return `${currencySymbol}${(amountUSD / 1_000_000_000).toFixed(1)}B`;
-  }
-  if (Math.abs(amountUSD) >= 1_000_000) {
-    return `${currencySymbol}${(amountUSD / 1_000_000).toFixed(1)}M`;
-  }
-  if (Math.abs(amountUSD) >= 1_000) {
-    return `${currencySymbol}${(amountUSD / 1_000).toFixed(0)}K`;
-  }
-  return `${currencySymbol}${amountUSD}`;
 }
 
 export function getClubFacilityData(club: ClubProfile): ClubFacilityData {
@@ -567,13 +552,14 @@ export function findClubByQuery(query: string | ClubProfile | null | undefined):
   const qStr = query.toString().trim();
   if (!qStr) return null;
   const qLower = qStr.toLowerCase();
+  const allClubs = registry.allClubs || [];
 
   // 1. Coincidencia exacta por ID
-  let found = ALL_DATABASE_CLUBS.find(c => c.id.toLowerCase() === qLower);
+  let found = allClubs.find(c => c.id.toLowerCase() === qLower);
   if (found) return found;
 
   // 2. Coincidencia exacta por nombre, shortName, alias o realReferenceHint
-  found = ALL_DATABASE_CLUBS.find(c =>
+  found = allClubs.find(c =>
     c.name.toLowerCase() === qLower ||
     (c.shortName && c.shortName.toLowerCase() === qLower) ||
     (c.alias && c.alias.toLowerCase() === qLower) ||
@@ -582,7 +568,7 @@ export function findClubByQuery(query: string | ClubProfile | null | undefined):
   if (found) return found;
 
   // 3. Coincidencia difusa usando isSameTeam
-  found = ALL_DATABASE_CLUBS.find(c =>
+  found = allClubs.find(c =>
     isSameTeam(c.name, qStr) ||
     (c.shortName && isSameTeam(c.shortName, qStr)) ||
     (c.alias && isSameTeam(c.alias, qStr)) ||
@@ -591,7 +577,7 @@ export function findClubByQuery(query: string | ClubProfile | null | undefined):
   if (found) return found;
 
   // 4. Subcadena inclusiva
-  found = ALL_DATABASE_CLUBS.find(c =>
+  found = allClubs.find(c =>
     c.name.toLowerCase().includes(qLower) ||
     qLower.includes(c.name.toLowerCase()) ||
     (c.shortName && c.shortName.toLowerCase().includes(qLower))

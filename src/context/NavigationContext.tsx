@@ -33,7 +33,7 @@ import { resetAllCupTournaments, simulateCupMatchesForRound, simulateCupMatch, g
 import { ALL_NATIONAL_CUPS } from '../data/clubs';
 import { parseFormattedCurrency, LEAGUE_ECONOMIES, getTierBudgetLimits, applyProgressiveAntiInflationTax } from '../utils/finance';
 import { formatMoneyAmount, findClubByQuery } from '../utils/clubService';
-import { getItemForCurrentSave, setItemForCurrentSave, wipeGameSave, wipeAllGameSaves } from '../utils/saveManager';
+import { getItemForCurrentSave, setItemForCurrentSave, wipeGameSave, wipeAllGameSaves, setActiveGameSeed, clearStorageCache } from '../utils/saveManager';
 import {
   FinancialLogEntry,
   RoundFinancialSummary,
@@ -473,18 +473,24 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
   }, []);
 
   const startNewGame = (club?: ClubProfile) => {
-    const rawClub = club || selectedClub;
-    // Deep clone the club profile to prevent any memory reference mutations
-    const clubToUse: ClubProfile = JSON.parse(JSON.stringify(rawClub));
+    const targetClubId = (club && club.id) || selectedClub.id;
+    // Always clone directly from the pristine ALL_DATABASE_CLUBS
+    const cleanSourceClub = ALL_DATABASE_CLUBS.find(c => c.id === targetClubId) || ALL_DATABASE_CLUBS[0];
+    const clubToUse: ClubProfile = JSON.parse(JSON.stringify(cleanSourceClub));
     const newSeed = Date.now();
 
     // Set the new game seed FIRST so all saveManager calls use the new unique seed
     const newSeedStr = newSeed.toString();
     localStorage.setItem('cm_game_seed', newSeedStr);
+    setActiveGameSeed(newSeedStr);
     setGameSeed(newSeed);
 
     // Deep clean any prior entries for this seed
     wipeGameSave(newSeedStr);
+    clearStorageCache();
+    clearScheduleCache();
+    clearRosterMemoryCache();
+    clearCupEngineMemoryCache();
 
     setSelectedClub(clubToUse);
     setGameRound(1);

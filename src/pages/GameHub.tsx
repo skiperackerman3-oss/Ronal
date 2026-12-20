@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useNavigation } from '../context/NavigationContext';
 import { IconHelper } from '../components/common/IconHelper';
-import { ChevronLeft, FastForward, Shield, Bell, DollarSign, Calendar, X, Sparkles, MapPin, Play, Clock, Trophy, FileText, AlertTriangle, Zap, CheckCircle2 } from 'lucide-react';
+import { ChevronLeft, FastForward, Shield, Bell, DollarSign, Calendar, X, Sparkles, MapPin, Play, Clock, Trophy, FileText, AlertTriangle, Zap, CheckCircle2, RefreshCw } from 'lucide-react';
 import { ScreenId, ScheduledMatch, ClubProfile, MatchState } from '../types';
 import { ALL_DATABASE_CLUBS } from '../data/clubs';
 import { generateLeagueSchedule, parseMatchDateTimeValue } from '../utils/scheduleGenerator';
@@ -11,6 +11,8 @@ import { LiveMatchModal } from '../components/match/LiveMatchModal';
 import { PostMatchSummaryModal } from '../components/match/PostMatchSummaryModal';
 import { simulateFullMatch } from '../utils/matchSimulator';
 import { getCompleteClubRoster, calculateStartingXIOvr, resolveStartingXI } from '../utils/players';
+import { translateBlockedReason } from '../utils/matchLineupAdapter';
+import { attemptUnblockMatch } from '../utils/blockedMatchesManager';
 
 export const GameHub: React.FC = () => {
   const {
@@ -29,7 +31,8 @@ export const GameHub: React.FC = () => {
     seasonHistory,
     gameSeed,
     recordedResults,
-    recordMatchResult
+    recordMatchResult,
+    refreshClubState
   } = useNavigation();
 
   const [activeModal, setActiveModal] = useState<string | null>(null);
@@ -41,9 +44,22 @@ export const GameHub: React.FC = () => {
   const [showPostMatchModal, setShowPostMatchModal] = useState<boolean>(false);
   const [postMatchState, setPostMatchState] = useState<MatchState | undefined>(undefined);
   const [showPendingBlockerModal, setShowPendingBlockerModal] = useState<boolean>(false);
+  const [scheduleRevision, setScheduleRevision] = useState<number>(0);
+  const [unblockFeedback, setUnblockFeedback] = useState<{ matchId: string; success: boolean; message: string } | null>(null);
 
   const activeTournamentName = getTournamentTitle();
   const nextTournamentName = getNextTournamentTitle(selectedClub.leagueId);
+
+  const handleRetryUnblockMatch = (match: ScheduledMatch) => {
+    const homeRoster = getCompleteClubRoster(match.homeTeam);
+    const awayRoster = getCompleteClubRoster(match.awayTeam);
+    const result = attemptUnblockMatch(match, homeRoster, awayRoster);
+    setUnblockFeedback({ matchId: match.id, success: result.unblocked, message: result.message });
+    if (result.unblocked) {
+      setScheduleRevision(prev => prev + 1);
+      refreshClubState();
+    }
+  };
 
   // Clubs in active league
   const leagueClubs = useMemo(() => {
@@ -53,7 +69,7 @@ export const GameHub: React.FC = () => {
   // Generate schedule for this league
   const regSchedule = useMemo(() => {
     return generateLeagueSchedule(selectedClub.leagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults, selectedClub.id);
-  }, [selectedClub.leagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults, selectedClub.id]);
+  }, [selectedClub.leagueId, leagueClubs, gameRound, seasonYear, tournamentType, gameSeed, recordedResults, selectedClub.id, scheduleRevision]);
 
   // Regular season standings for playoff seeding
   const standings = useMemo(() => {
@@ -171,14 +187,14 @@ export const GameHub: React.FC = () => {
 
   const handlePlayMatch = (matchToPlay?: ScheduledMatch) => {
     const target = matchToPlay || myNextMatch;
-    if (target && target.status !== 'FINISHED') {
+    if (target && target.status !== 'FINISHED' && target.status !== 'BLOCKED') {
       setCurrentLiveMatch(target);
       setShowLiveMatch(true);
     }
   };
 
   const handleSimulateMatchDirect = (matchToSim: ScheduledMatch) => {
-    if (!matchToSim || matchToSim.status === 'FINISHED') return;
+    if (!matchToSim || matchToSim.status === 'FINISHED' || matchToSim.status === 'BLOCKED') return;
     const homeRoster = getCompleteClubRoster(matchToSim.homeTeam);
     const awayRoster = getCompleteClubRoster(matchToSim.awayTeam);
     const simResult = simulateFullMatch(matchToSim, homeRoster, awayRoster, selectedClub.id);
@@ -369,13 +385,24 @@ export const GameHub: React.FC = () => {
                     <div className="text-lg sm:text-xl font-black text-amber-400 font-mono px-3 py-1 rounded-lg bg-stone-900 border border-stone-700">
                       {recordedResults[myNextMatch.id]?.homeScore ?? myNextMatch.homeScore} - {recordedResults[myNextMatch.id]?.awayScore ?? myNextMatch.awayScore}
                     </div>
+                  ) : myNextMatch.status === 'BLOCKED' ? (
+                    <div className="flex flex-col items-center">
+                      <span className="text-xs font-black px-2.5 py-1 rounded-lg bg-red-950 border border-red-600 text-red-300 uppercase">
+                        🔒 BLOQUEADO
+                      </span>
+                      {myNextMatch.blockedReason && (
+                        <span className="text-[10px] text-stone-400 mt-1 max-w-[140px] truncate" title={translateBlockedReason(myNextMatch.blockedReason)}>
+                          {translateBlockedReason(myNextMatch.blockedReason)}
+                        </span>
+                      )}
+                    </div>
                   ) : (
                     <div className="text-sm font-black text-red-500 uppercase tracking-widest px-3 py-1 rounded-lg bg-stone-900/90 border border-stone-800">
                       VS
                     </div>
                   )}
                   <div className="text-[10px] text-stone-400 mt-1">
-                    {myNextMatch.status === 'FINISHED' || recordedResults[myNextMatch.id] ? 'Finalizado' : 'Por Jugar'}
+                    {myNextMatch.status === 'FINISHED' || recordedResults[myNextMatch.id] ? 'Finalizado' : myNextMatch.status === 'BLOCKED' ? 'Bloqueado' : 'Por Jugar'}
                   </div>
                 </div>
 
@@ -397,7 +424,28 @@ export const GameHub: React.FC = () => {
 
               {/* Action Buttons for Match Play / Sim */}
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                {myNextMatch && myNextMatch.status !== 'FINISHED' && !recordedResults[myNextMatch.id] ? (
+                {myNextMatch && myNextMatch.status === 'BLOCKED' ? (
+                  <div className="w-full space-y-2">
+                    <div className="w-full p-2.5 rounded-xl bg-red-950/50 border border-red-700/60 text-center text-xs text-red-300 font-bold">
+                      ⚠️ Partido bloqueado: {myNextMatch.blockedReason ? translateBlockedReason(myNextMatch.blockedReason) : 'Alineación inválida. Verifique su plantilla.'}
+                    </div>
+                    {unblockFeedback && unblockFeedback.matchId === myNextMatch.id && (
+                      <div className={`p-2 rounded-xl text-xs font-bold text-center ${
+                        unblockFeedback.success ? 'bg-emerald-950/70 border border-emerald-600 text-emerald-300' : 'bg-red-950/70 border border-red-600 text-red-300'
+                      }`}>
+                        {unblockFeedback.message}
+                      </div>
+                    )}
+                    <button
+                      id="btn-retry-unblock-next-match"
+                      onClick={() => handleRetryUnblockMatch(myNextMatch)}
+                      className="w-full flex items-center justify-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-500 py-2.5 text-xs font-black uppercase tracking-wider text-white shadow-md transition-all cursor-pointer"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                      <span>Reintentar Validación de Alineación</span>
+                    </button>
+                  </div>
+                ) : myNextMatch && myNextMatch.status !== 'FINISHED' && !recordedResults[myNextMatch.id] ? (
                   <>
                     <button
                       id="btn-play-match-hub-main"
@@ -550,37 +598,72 @@ export const GameHub: React.FC = () => {
 
               {/* Resolution Options */}
               <div className="space-y-2 pt-1">
-                <button
-                  id="btn-blocker-play-minute-by-minute"
-                  onClick={() => {
-                    setShowPendingBlockerModal(false);
-                    handlePlayMatch(targetMatch);
-                  }}
-                  className="w-full flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 py-3 text-xs font-black uppercase tracking-wider text-white shadow-lg transition-all cursor-pointer"
-                >
-                  <Play className="h-4 w-4 fill-white" />
-                  <span>Jugar Minuto a Minuto</span>
-                </button>
+                {targetMatch.status === 'BLOCKED' ? (
+                  <div className="space-y-2">
+                    <div className="w-full p-2.5 rounded-xl bg-red-950/70 border border-red-700/80 text-center text-xs text-red-300 font-bold">
+                      🔒 Partido bloqueado: {translateBlockedReason(targetMatch.blockedReason)}
+                    </div>
+                    {unblockFeedback && unblockFeedback.matchId === targetMatch.id && (
+                      <div className={`p-2 rounded-xl text-xs font-bold text-center ${
+                        unblockFeedback.success ? 'bg-emerald-950/70 border border-emerald-600 text-emerald-300' : 'bg-red-950/70 border border-red-600 text-red-300'
+                      }`}>
+                        {unblockFeedback.message}
+                      </div>
+                    )}
+                    <button
+                      id="btn-blocker-retry-validation"
+                      onClick={() => handleRetryUnblockMatch(targetMatch)}
+                      className="w-full flex items-center justify-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-500 py-2.5 text-xs font-black uppercase tracking-wider text-white shadow-md transition-all cursor-pointer"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                      <span>Reintentar Validación de Plantilla</span>
+                    </button>
+                    <button
+                      id="btn-blocker-cancel"
+                      onClick={() => {
+                        setShowPendingBlockerModal(false);
+                        setUnblockFeedback(null);
+                      }}
+                      className="w-full rounded-xl bg-stone-800 hover:bg-stone-700 py-2.5 text-xs font-bold text-stone-300 transition-colors cursor-pointer"
+                    >
+                      Volver al Hub
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      id="btn-blocker-play-minute-by-minute"
+                      onClick={() => {
+                        setShowPendingBlockerModal(false);
+                        handlePlayMatch(targetMatch);
+                      }}
+                      className="w-full flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 py-3 text-xs font-black uppercase tracking-wider text-white shadow-lg transition-all cursor-pointer"
+                    >
+                      <Play className="h-4 w-4 fill-white" />
+                      <span>Jugar Minuto a Minuto</span>
+                    </button>
 
-                <button
-                  id="btn-blocker-simulate-full"
-                  onClick={() => {
-                    setShowPendingBlockerModal(false);
-                    handleSimulateMatchDirect(targetMatch);
-                  }}
-                  className="w-full flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 py-3 text-xs font-black uppercase tracking-wider text-white shadow-lg transition-all cursor-pointer"
-                >
-                  <Zap className="h-4 w-4" />
-                  <span>Simular Partido Completo</span>
-                </button>
+                    <button
+                      id="btn-blocker-simulate-full"
+                      onClick={() => {
+                        setShowPendingBlockerModal(false);
+                        handleSimulateMatchDirect(targetMatch);
+                      }}
+                      className="w-full flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 py-3 text-xs font-black uppercase tracking-wider text-white shadow-lg transition-all cursor-pointer"
+                    >
+                      <Zap className="h-4 w-4" />
+                      <span>Simular Partido Completo</span>
+                    </button>
 
-                <button
-                  id="btn-blocker-cancel"
-                  onClick={() => setShowPendingBlockerModal(false)}
-                  className="w-full rounded-xl bg-stone-800 hover:bg-stone-700 py-2.5 text-xs font-bold text-stone-300 transition-colors cursor-pointer"
-                >
-                  Volver al Hub
-                </button>
+                    <button
+                      id="btn-blocker-cancel"
+                      onClick={() => setShowPendingBlockerModal(false)}
+                      className="w-full rounded-xl bg-stone-800 hover:bg-stone-700 py-2.5 text-xs font-bold text-stone-300 transition-colors cursor-pointer"
+                    >
+                      Volver al Hub
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </div>

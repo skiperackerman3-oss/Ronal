@@ -1,4 +1,5 @@
 import { ClubProfile, ScheduledMatch, StandingRow } from '../types';
+import { isRegularSeasonLeagueMatch } from './canonicalMatchOrchestrator';
 
 /**
  * Motor canónico y puro para el cálculo de la tabla de posiciones de una liga.
@@ -31,6 +32,7 @@ export function calculateLeagueStandings(
   matches.forEach((m) => {
     if (
       m.competitionType === 'LIGA' &&
+      isRegularSeasonLeagueMatch(m) &&
       m.status === 'FINISHED' &&
       m.homeScore !== undefined &&
       m.awayScore !== undefined

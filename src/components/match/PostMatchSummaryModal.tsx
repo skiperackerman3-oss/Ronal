@@ -1,7 +1,7 @@
 import React from 'react';
 import { MatchState } from '../../types';
 import { Trophy, Clock, Shield, Flag, Award, X, Sparkles, Activity } from 'lucide-react';
-import { getCompleteClubRoster, calculateStartingXIOvr } from '../../utils/players';
+import { getCompleteClubRoster, calculateStartingXIOvr, resolveStartingXI } from '../../utils/players';
 
 interface PostMatchSummaryModalProps {
   isOpen: boolean;
@@ -57,11 +57,16 @@ export const PostMatchSummaryModal: React.FC<PostMatchSummaryModalProps> = ({
     outcomeType = 'draw';
   }
 
-  // Calculate Starters OVR
-  const homeRoster = getCompleteClubRoster(homeClub);
-  const awayRoster = getCompleteClubRoster(awayClub);
-  const homeStartersOvr = calculateStartingXIOvr(homeRoster);
-  const awayStartersOvr = calculateStartingXIOvr(awayRoster);
+  // Calculate Starters OVR using the exact match starting XI
+  const homeStarters = matchState.homeLineup?.length === 11
+    ? matchState.homeLineup.map(p => p.player)
+    : resolveStartingXI(getCompleteClubRoster(homeClub));
+  const awayStarters = matchState.awayLineup?.length === 11
+    ? matchState.awayLineup.map(p => p.player)
+    : resolveStartingXI(getCompleteClubRoster(awayClub));
+
+  const homeStartersOvr = Math.round(calculateStartingXIOvr(homeStarters));
+  const awayStartersOvr = Math.round(calculateStartingXIOvr(awayStarters));
 
   // Extract goal events
   const goalEvents = events

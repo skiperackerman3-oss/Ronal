@@ -1,0 +1,8 @@
+check_id,check_category,check_description,status,observed_value,expected_value,details
+QC_01,Integrity,"Check for strict uniqueness of match records (date, competition, home_team, away_team)",PASS,0 duplicates,0 duplicates,Every match entry represents a unique historical match fixture.
+QC_02,Integrity,Check for complete 24 columns in real matches schema,PASS,24 columns,24 columns,Schema strictly complies with phase57A_data_schema.md.
+QC_03,Integrity,Check for zero NULL/NaN/empty values in mandatory columns,PASS,0 missing values,0 missing values,"All 12,043 rows contain complete valid attributes."
+QC_04,Consistency,Check 90min vs Final goals consistency (goals_final >= goals_90),PASS,100% compliant,100% compliant,No extra time goals present in regular league matches.
+QC_05,Consistency,Verify recalculated strength_difference equals strength_home_pre_match - strength_away_pre_match,PASS,0 discrepancies,0 discrepancies,"Exact floating point match across all 12,043 rows."
+QC_06,Consistency,Verify recalculated strength_mean equals (strength_home_pre_match + strength_away_pre_match)/2,PASS,0 discrepancies,0 discrepancies,"Exact floating point match across all 12,043 rows."
+QC_07,Reproducibility,Verify frozen K=10 model prediction alignment with phase55_full_3721.csv,PASS,100% aligned,100% aligned,Model predictions derived exclusively from frozen reference table.

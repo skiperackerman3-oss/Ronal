@@ -1,7 +1,7 @@
 import { ClubProfile, Player, ScheduledMatch, MatchState } from '../types';
 import { calculateTransfermarktPlayer, getLeagueTierLevel } from './transfermarkt';
 import { parseFormattedCurrency, LEAGUE_ECONOMIES, isCentralAmericanLeague, calculateCentralAmericanTargetBudget, registry } from './finance';
-import { getActiveGameSeed, getItemForCurrentSave, setItemForCurrentSave } from './saveManager';
+import { getActiveGameSeed, getItemForCurrentSave, setItemForCurrentSave, hasActiveGame } from './saveManager';
 import { getPlayerAgent } from './agents';
 import { isPlayerSuspendedForCompetition, CompetitionType, LeagueStatsMap } from './playerStats';
 
@@ -153,26 +153,75 @@ export function getDefaultContractYears(age: number, seed: number = 100): number
   return Math.floor(rand * 2) + 3; // 3 or 4 years
 }
 
-var rosterMemoryCache: Record<string, Player[]> = {};
+export interface RosterCacheEntry {
+  seed: string;
+  clubId: string;
+  roster: Player[];
+}
+
+export var rosterMemoryCache: Record<string, RosterCacheEntry> = {};
+
+let lastActiveGameSeed: string | null = null;
+
+function getRosterCacheKey(seed: string, clubId: string): string {
+  return `${seed}::${clubId}`;
+}
+
+function syncCacheWithActiveGame(): string | null {
+  const active = hasActiveGame();
+  const currentSeed = getActiveGameSeed();
+
+  if (!active || !currentSeed || currentSeed === 'default_save') {
+    if (lastActiveGameSeed !== null) {
+      clearRosterMemoryCache();
+    }
+    lastActiveGameSeed = null;
+    return null;
+  }
+
+  if (lastActiveGameSeed !== null && lastActiveGameSeed !== currentSeed) {
+    clearRosterMemoryCache();
+  }
+  lastActiveGameSeed = currentSeed;
+  return currentSeed;
+}
 
 export function clearRosterMemoryCache(): void {
   if (!rosterMemoryCache) {
     rosterMemoryCache = {};
+    return;
   }
   for (const key of Object.keys(rosterMemoryCache)) {
     delete rosterMemoryCache[key];
   }
 }
 
-export function saveClubRoster(clubId: string, roster: Player[]) {
+export function saveClubRoster(clubId: string, roster: Player[]): void {
+  if (!clubId || !Array.isArray(roster)) return;
   try {
+    const verifiedSeed = syncCacheWithActiveGame();
+    if (!verifiedSeed) {
+      return;
+    }
+
     if (!rosterMemoryCache) {
       rosterMemoryCache = {};
     }
-    rosterMemoryCache[clubId] = roster;
+
+    const clonedRoster: Player[] = JSON.parse(JSON.stringify(roster));
+    const cacheKey = getRosterCacheKey(verifiedSeed, clubId);
+
+    rosterMemoryCache[cacheKey] = {
+      seed: verifiedSeed,
+      clubId,
+      roster: clonedRoster
+    };
+
     setItemForCurrentSave(`roster_${clubId}`, JSON.stringify(roster));
   } catch {}
 }
+
+export const saveCompleteClubRoster = saveClubRoster;
 
 export function advancePlayerContractsForNewSeason(club: ClubProfile): { expiredNames: string[] } {
   const currentRoster = getCompleteClubRoster(club);
@@ -463,60 +512,13 @@ export function recalibrateRosterForClub(club: ClubProfile, roster: Player[]): P
   });
 }
 
-export function getCompleteClubRoster(club: ClubProfile): Player[] {
-  if (!rosterMemoryCache) {
-    rosterMemoryCache = {};
-  }
-  if (rosterMemoryCache[club.id]) {
-    return rosterMemoryCache[club.id];
-  }
-
-  // Check if saved roster exists in storage for this club
-  try {
-    const savedStr = getItemForCurrentSave(`roster_${club.id}`);
-    if (savedStr) {
-      const parsed = JSON.parse(savedStr);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        const loadedRoster = parsed.map((p: any, idx: number) => {
-          let initialProg = p.progressionPercent;
-          if (typeof initialProg !== 'number') {
-            let sum = 0;
-            const strId = p.id || '';
-            for (let i = 0; i < strId.length; i++) {
-              sum += strId.charCodeAt(i);
-            }
-            initialProg = 5 + (sum % 26);
-          }
-          const seed = idx * 17 + (p.age || 25);
-          const potData = calculatePlayerPotential(p.rating || 50, p.age || 25, seed);
-          const playerObj: Player = {
-            ...p,
-            contractYears: typeof p.contractYears === 'number' ? p.contractYears : getDefaultContractYears(p.age || 25, idx * 17),
-            progressionPercent: initialProg,
-            potential: typeof p.potential === 'number' ? p.potential : potData.potential,
-            potentialRevealed: Boolean(p.potentialRevealed),
-            potentialStatus: p.potentialStatus || potData.potentialStatus,
-            standoutMatchesCount: typeof p.standoutMatchesCount === 'number' ? p.standoutMatchesCount : 0,
-            scoutingReportSummary: p.scoutingReportSummary || potData.scoutingReportSummary
-          };
-          return {
-            ...playerObj,
-            agent: p.agent || getPlayerAgent(playerObj)
-          };
-        });
-        
-        let finalLoaded = loadedRoster.filter(p => p.isStarter).length === 0 
-          ? autoAssignTacticalStarters(loadedRoster) 
-          : loadedRoster;
-        
-        // Persisted roster is dynamic: do NOT recalibrate against static club.rating.
-        // Starting XI OVR reflects actual squad quality (e.g. transfers, youth development).
-        rosterMemoryCache[club.id] = finalLoaded;
-        return finalLoaded;
-      }
-    }
-  } catch {}
-
+/**
+ * Pure static roster builder.
+ * Guarantees zero access to localStorage, saveManager, activeGameSeed, or prior game saves.
+ * 100% deterministic and isolated.
+ */
+export function getStaticClubRoster(club: ClubProfile): Player[] {
+  if (!club) return [];
   const existing = club.players || [];
   
   // Standardize existing players to Transfermarkt standards and ensure contractYears and potential
@@ -620,8 +622,8 @@ export function getCompleteClubRoster(club: ClubProfile): Player[] {
       }
     });
 
-    const gSeed = parseInt(getActiveGameSeed(), 10) || 777;
-    let seed = club.id.split('').reduce((acc, char, idx) => acc + char.charCodeAt(0) * (idx + 1), gSeed);
+    // PURE STATIC DETERMINISTIC SEED based strictly on club.id
+    let seed = club.id.split('').reduce((acc, char, idx) => acc + char.charCodeAt(0) * (idx + 1), 777);
     const clubBaseRating = club.rating || 60;
 
     for (let i = 0; i < neededSlots.length; i++) {
@@ -740,14 +742,100 @@ export function getCompleteClubRoster(club: ClubProfile): Player[] {
   const startersCount = recalibratedSquad.filter(p => p.isStarter).length;
   const withStarters = startersCount === 0 ? autoAssignTacticalStarters(recalibratedSquad) : recalibratedSquad;
 
-  if (!rosterMemoryCache) {
-    rosterMemoryCache = {};
-  }
-  rosterMemoryCache[club.id] = withStarters;
-  try {
-    setItemForCurrentSave(`roster_${club.id}`, JSON.stringify(withStarters));
-  } catch {}
   return withStarters;
+}
+
+export function getCompleteClubRoster(club: ClubProfile): Player[] {
+  if (!club || !club.id) return [];
+
+  const verifiedSeed = syncCacheWithActiveGame();
+
+  // 1. If an active game exists, check memory cache bound to the verified active seed
+  if (verifiedSeed) {
+    if (!rosterMemoryCache) {
+      rosterMemoryCache = {};
+    }
+    const cacheKey = getRosterCacheKey(verifiedSeed, club.id);
+    const cachedEntry = rosterMemoryCache[cacheKey];
+    if (
+      cachedEntry &&
+      cachedEntry.seed === verifiedSeed &&
+      cachedEntry.clubId === club.id &&
+      Array.isArray(cachedEntry.roster) &&
+      cachedEntry.roster.length > 0
+    ) {
+      return JSON.parse(JSON.stringify(cachedEntry.roster));
+    }
+
+    // 2. Cache miss: check persistent storage for the current save
+    try {
+      const savedStr = getItemForCurrentSave(`roster_${club.id}`);
+      if (savedStr) {
+        const parsed = JSON.parse(savedStr);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const loadedRoster = parsed.map((p: any, idx: number) => {
+            let initialProg = p.progressionPercent;
+            if (typeof initialProg !== 'number') {
+              let sum = 0;
+              const strId = p.id || '';
+              for (let i = 0; i < strId.length; i++) {
+                sum += strId.charCodeAt(i);
+              }
+              initialProg = 5 + (sum % 26);
+            }
+            const seed = idx * 17 + (p.age || 25);
+            const potData = calculatePlayerPotential(p.rating || 50, p.age || 25, seed);
+            const playerObj: Player = {
+              ...p,
+              contractYears: typeof p.contractYears === 'number' ? p.contractYears : getDefaultContractYears(p.age || 25, idx * 17),
+              progressionPercent: initialProg,
+              potential: typeof p.potential === 'number' ? p.potential : potData.potential,
+              potentialRevealed: Boolean(p.potentialRevealed),
+              potentialStatus: p.potentialStatus || potData.potentialStatus,
+              standoutMatchesCount: typeof p.standoutMatchesCount === 'number' ? p.standoutMatchesCount : 0,
+              scoutingReportSummary: p.scoutingReportSummary || potData.scoutingReportSummary
+            };
+            return {
+              ...playerObj,
+              agent: p.agent || getPlayerAgent(playerObj)
+            };
+          });
+          
+          let finalLoaded = loadedRoster.filter(p => p.isStarter).length === 0 
+            ? autoAssignTacticalStarters(loadedRoster) 
+            : loadedRoster;
+          
+          const clonedLoaded = JSON.parse(JSON.stringify(finalLoaded));
+          rosterMemoryCache[cacheKey] = {
+            seed: verifiedSeed,
+            clubId: club.id,
+            roster: clonedLoaded
+          };
+          return finalLoaded;
+        }
+      }
+    } catch {}
+  }
+
+  // 3. Fallback: static club roster (if club already has standardized players with length >= 23, clone them, otherwise build)
+  let cleanRoster: Player[];
+  if (club.players && club.players.length >= 23) {
+    cleanRoster = JSON.parse(JSON.stringify(club.players));
+  } else {
+    cleanRoster = getStaticClubRoster(club);
+  }
+
+  // If there is a verified active game, cache the clean static roster for this active session
+  if (verifiedSeed) {
+    const cacheKey = getRosterCacheKey(verifiedSeed, club.id);
+    rosterMemoryCache[cacheKey] = {
+      seed: verifiedSeed,
+      clubId: club.id,
+      roster: JSON.parse(JSON.stringify(cleanRoster))
+    };
+  }
+
+  return cleanRoster;
 }
 
 // Register dynamic roster loader for circular dependency prevention
@@ -1000,7 +1088,7 @@ export function calculatePlayerTacticalAttributes(
  * Calibrates 23 Transfermarkt roster players, wage budget, and operating treasury.
  */
 export function standardizeClubProfile(club: ClubProfile): ClubProfile {
-  const roster = getCompleteClubRoster(club);
+  const roster = getStaticClubRoster(club);
   
   // Update club rating dynamically based on the current roster
   const dynamicRating = calculateDynamicClubRating(roster);
@@ -1084,7 +1172,8 @@ export function simulateMatchdayProgression(
   matchInfo?: ScheduledMatch,
   matchState?: MatchState
 ): ProgressionReport {
-  const clubObj = ALL_DATABASE_CLUBS.find(c => c.id === clubId);
+  const allClubs = registry.allClubs || [];
+  const clubObj = allClubs.find(c => c.id === clubId);
   if (!clubObj) return { upgrades: [], downgrades: [] };
   
   const roster = getCompleteClubRoster(clubObj);
@@ -1442,8 +1531,5 @@ export function simulateMatchdayProgression(
   saveClubRoster(clubId, updatedRoster);
   return { upgrades, downgrades };
 }
-
-import { ALL_DATABASE_CLUBS } from '../data/clubs';
-export { ALL_DATABASE_CLUBS };
 
 
