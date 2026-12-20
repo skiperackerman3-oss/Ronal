@@ -133,7 +133,7 @@ export function computePlayoffBracket(
     const runner = standings.length > 1 ? standings[1].club : null;
 
     let stageName = `Fase Regular (Jornada ${Math.min(currentRound, totalRegularRounds)})`;
-    if (currentRound >= totalRegularRounds) {
+    if (currentRound > totalRegularRounds) {
       stageName = `Campeonato Concluido • ¡Campeón: ${champ?.name || ''}!`;
     }
 
@@ -412,8 +412,8 @@ export function computePlayoffBracket(
   const recordedFinalIda = recordedResults[idFinalIda];
   const recordedFinalVuelta = recordedResults[idFinalVuelta];
 
-  const isFinishedFinalIda = currentRound > rFinalIda || !!recordedFinalIda;
-  const isFinishedFinalVuelta = currentRound > rFinalVuelta || !!recordedFinalVuelta;
+  const isFinishedFinalIda = !!recordedFinalIda || currentRound > rFinalIda;
+  const isFinishedFinalVuelta = !!recordedFinalVuelta || currentRound > rFinalVuelta;
 
   const finalIdaMatch: ScheduledMatch = {
     id: idFinalIda,
@@ -516,7 +516,7 @@ export function computePlayoffBracket(
     totalSeasonRounds,
     currentStageName,
     isLiguillaActive,
-    isSeasonCompleted: currentRound >= totalSeasonRounds,
+    isSeasonCompleted: isFinishedFinalVuelta && champion !== null,
     cuartos,
     semifinales,
     finalSeries,

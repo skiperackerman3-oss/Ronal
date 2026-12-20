@@ -1,13 +1,16 @@
-import { ALL_DATABASE_CLUBS } from './src/utils/players';
-import { recordMatchStats, getStoredPlayerStats, saveStoredPlayerStats } from './src/utils/playerStats';
+import { ALL_DATABASE_CLUBS } from './src/data/clubs';
+import { recordMatchStats, saveStoredPlayerStats, resetStoredPlayerStats } from './src/utils/playerStats';
+import { setActiveGameSeed } from './src/utils/saveManager';
 import { ScheduledMatch } from './src/types';
 
 const mockStorage: Record<string, string> = {};
 (global as any).localStorage = {
-  getItem: (key: string) => mockStorage[key] || null,
+  getItem: (key: string) => (key in mockStorage ? mockStorage[key] : null),
   setItem: (key: string, val: string) => { mockStorage[key] = String(val); },
   removeItem: (key: string) => { delete mockStorage[key]; },
-  clear: () => { Object.keys(mockStorage).forEach(k => delete mockStorage[k]); }
+  clear: () => { Object.keys(mockStorage).forEach(k => delete mockStorage[k]); },
+  key: (idx: number) => Object.keys(mockStorage)[idx] ?? null,
+  get length() { return Object.keys(mockStorage).length; }
 };
 
 function createCompletedMatchState(match: ScheduledMatch, homeGoals: number, awayGoals: number) {
@@ -33,6 +36,8 @@ function createCompletedMatchState(match: ScheduledMatch, homeGoals: number, awa
 }
 
 localStorage.clear();
+setActiveGameSeed('test_stats_isolation_seed');
+resetStoredPlayerStats();
 saveStoredPlayerStats({});
 
 const myClub = ALL_DATABASE_CLUBS[0];
@@ -68,7 +73,7 @@ const matches: ScheduledMatch[] = [
   }
 ];
 
-const scores = { ml1: [2,0], ml2: [0,1], mcca1: [3,1], mcca2: [1,1], ml3: [2,1] };
+const scores = { ml1: [2, 0], ml2: [0, 1], mcca1: [3, 1], mcca2: [1, 1], ml3: [2, 1] };
 
 matches.forEach(m => {
   const [h, a] = (scores as any)[m.id];
@@ -78,7 +83,9 @@ matches.forEach(m => {
 
 // Calculate standings
 const tableMap = new Map<string, any>();
-ALL_DATABASE_CLUBS.filter(c => c.leagueId === myClub.leagueId).forEach(c => tableMap.set(c.id, { club: c, points: 0, gd: 0, gf: 0, played: 0 }));
+ALL_DATABASE_CLUBS.filter(c => c.leagueId === myClub.leagueId).forEach(c =>
+  tableMap.set(c.id, { club: c, points: 0, gd: 0, gf: 0, played: 0 })
+);
 
 matches.forEach(m => {
   const [hScore, aScore] = (scores as any)[m.id];
@@ -86,18 +93,21 @@ matches.forEach(m => {
     const home = tableMap.get(m.homeTeam.id);
     const away = tableMap.get(m.awayTeam.id);
     if (home && away) {
-        home.played++; away.played++;
-        home.gf += hScore; home.gd += (hScore - aScore);
-        away.gf += aScore; away.gd += (aScore - hScore);
-        if (hScore > aScore) home.points += 3;
-        else if (aScore > hScore) away.points += 3;
-        else { home.points += 1; away.points += 1; }
+      home.played++; away.played++;
+      home.gf += hScore; home.gd += (hScore - aScore);
+      away.gf += aScore; away.gd += (aScore - hScore);
+      if (hScore > aScore) home.points += 3;
+      else if (aScore > hScore) away.points += 3;
+      else { home.points += 1; away.points += 1; }
     }
   }
 });
 
 const myStanding = tableMap.get(myClub.id);
 console.log('MyClub Liga Standings:', { points: myStanding.points, played: myStanding.played, gf: myStanding.gf });
-if (myStanding.points !== 9) console.error('FAILED: Points should be 9. Got ' + myStanding.points);
-else console.log('✅ Points are isolated correctly (9 pts)');
-
+if (myStanding.points !== 9) {
+  console.error('FAILED: Points should be 9. Got ' + myStanding.points);
+  process.exit(1);
+}
+console.log('✅ Points are isolated correctly (9 pts)');
+process.exit(0);

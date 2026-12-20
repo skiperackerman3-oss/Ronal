@@ -1,4 +1,4 @@
-import { FinancialLogEntry, RoundFinancialSummary } from './financialEngine';
+import { FinancialLogEntry, RoundFinancialSummary } from '../types/finance';
 import { getItemForCurrentSave, setItemForCurrentSave } from '../utils/saveManager';
 import {
   parseFormattedCurrency,

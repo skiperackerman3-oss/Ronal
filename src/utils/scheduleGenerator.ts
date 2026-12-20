@@ -30,7 +30,8 @@ function createPRNG(seed: number): () => number {
  * Returns the Starting XI OVR of a club using the canonical calculateStartingXIOvr,
  * falling back to club.rating when roster is unavailable or incomplete.
  */
-import { simulateQuickScore } from './matchSimulator';
+import { scheduleCache, clearScheduleCache, syncScheduleCacheWithActiveSeed, getRoundDate } from './scheduleCache';
+export { clearScheduleCache, getRoundDate };
 
 function getTeamXIOvr(club: ClubProfile | undefined | null): number {
   if (!club) return 62;
@@ -110,48 +111,6 @@ export function parseMatchDateTimeValue(match: ScheduledMatch): number {
 }
 
 // Generate realistic date strings for rounds (strictly respecting official weekdays & seasonal windows)
-export function getRoundDate(
-  roundNumber: number, 
-  fixtureType: 'LIGA' | 'COPA_NACIONAL' | 'INTERNACIONAL' = 'LIGA', 
-  seasonYear = 2026, 
-  tournamentType = 'Apertura',
-  matchIndex = 0
-): string {
-  // Apertura: Inicio Julio (Mes 6)
-  // Clausura: Inicio Enero (Mes 0)
-  let startMonth = tournamentType === 'Clausura' ? 0 : 6;
-  let yearOffset = tournamentType === 'Clausura' ? 1 : 0;
-  
-  // Base: Primera jornada el día 10 del mes de inicio
-  const startDay = 10;
-  // Use UTC to avoid timezone shifts
-  const baseDate = new Date(Date.UTC(seasonYear + yearOffset, startMonth, startDay));
-  
-  // Calcular la fecha absoluta para esta jornada (7 días después por cada jornada)
-  const roundDate = new Date(baseDate);
-  roundDate.setUTCDate(baseDate.getUTCDate() + (roundNumber - 1) * 7);
-
-  // Aplicar offsets fijos según tipo de partido.
-  // IMPORTANTE: NO usamos += sobre roundDate directamente si no es necesario para evitar deriva.
-  // Usamos el valor original calculado de roundDate + offset.
-  const finalMatchDate = new Date(roundDate);
-
-  if (fixtureType === 'COPA_NACIONAL') {
-    finalMatchDate.setUTCDate(roundDate.getUTCDate() + 3); // Miércoles
-  } else if (fixtureType === 'INTERNACIONAL') {
-    finalMatchDate.setUTCDate(roundDate.getUTCDate() + 4); // Jueves
-  } else {
-    // LIGA: Distribución fin de semana (Sáb/Dom)
-    const isSunday = matchIndex % 2 === 1;
-    finalMatchDate.setUTCDate(roundDate.getUTCDate() + (isSunday ? 1 : 0));
-  }
-
-  const months = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
-  const daysOfWeek = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
-  
-  return `${daysOfWeek[finalMatchDate.getUTCDay()]} ${finalMatchDate.getUTCDate().toString().padStart(2, '0')} ${months[finalMatchDate.getUTCMonth()]} ${finalMatchDate.getUTCFullYear()}`;
-}
-
 // Helper to find national cup name for a league
 function getNationalCupForLeague(leagueId: string) {
   const cup = ALL_NATIONAL_CUPS.find(c => c.leagueId === leagueId);
@@ -265,11 +224,7 @@ export const MIDWEEK_CUP_CALENDAR: Record<number, MidweekCupSlot> = {
   17: { type: 'INTERNACIONAL', stageName: 'Gran Final Continental', shortStage: 'Final Continental' },
 };
 
-const scheduleCache = new Map<string, ScheduledMatch[]>();
-
-export function clearScheduleCache(): void {
-  scheduleCache.clear();
-}
+// scheduleCache and clearScheduleCache imported and re-exported from ./scheduleCache
 
 /**
  * Resolves the specific competitive round/stage index for a given competition type
@@ -415,6 +370,7 @@ export function generateLeagueSchedule(
   const recFingerprint = computeRecordedFingerprint(recordedResults);
   const blockedFingerprint = computeBlockedFingerprint(resolvedBlocked);
   const cacheKey = `${leagueId}_${currentRound}_${seasonYear}_${tournamentType}_${gameSeed}_${recFingerprint}_${blockedFingerprint}_${clubs.length}_${userClubId || ''}`;
+  syncScheduleCacheWithActiveSeed();
   if (scheduleCache.has(cacheKey)) {
     return scheduleCache.get(cacheKey)!;
   }

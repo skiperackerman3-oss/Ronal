@@ -3,11 +3,8 @@
  * Ubicación: src/competitions/Internacionales/Concacaf/CopaCentroamericana/engine.ts
  */
 
-import {
-  DynamicCupTournamentState,
-  isSameTeam,
-  findClubByNameOrHint
-} from '../../../../utils/cupTournamentEngine';
+import { DynamicCupTournamentState } from '../../../../types/cup';
+import { isSameTeam, findClubByNameOrHint } from '../../../../utils/teamNameUtils';
 import { CompetitionGroup, CupBracketRound, CompetitionFixtureMatch } from '../../../../types';
 import { COPA_CENTROAMERICANA_CONFIG } from './config';
 import { COPA_CENTROAMERICANA_GROUPS, HISTORICAL_CHAMPIONS_CENTROAMERICANA } from './teams';

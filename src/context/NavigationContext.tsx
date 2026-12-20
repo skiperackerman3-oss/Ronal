@@ -34,6 +34,7 @@ import { ALL_NATIONAL_CUPS } from '../data/clubs';
 import { parseFormattedCurrency, LEAGUE_ECONOMIES, getTierBudgetLimits, applyProgressiveAntiInflationTax } from '../utils/finance';
 import { formatMoneyAmount, findClubByQuery } from '../utils/clubService';
 import { getItemForCurrentSave, setItemForCurrentSave, wipeGameSave, wipeAllGameSaves, setActiveGameSeed, clearStorageCache } from '../utils/saveManager';
+import { clearBlockedMatchesCache } from '../utils/blockedMatchesManager';
 import {
   FinancialLogEntry,
   RoundFinancialSummary,
@@ -271,7 +272,6 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     setFinancialLogs(getClubFinancialLogs(selectedClub.id));
 
     // Automatically check and credit any uncredited cup prizes (e.g. participation bonus, match bonuses)
-    const gameSeed = localHashString(selectedClub.id);
     const cupsToCheck = ['copa_centroamericana', 'concacaf_champions_cup', `copa_${selectedClub.leagueId}`];
     let hasAwardedAnyPrize = false;
     cupsToCheck.forEach(cupId => {
@@ -280,7 +280,9 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
         if (prizes && prizes.length > 0) {
           hasAwardedAnyPrize = true;
         }
-      } catch {}
+      } catch (err) {
+        console.error(`[NavigationContext] Error syncing cup prizes for ${cupId}:`, err);
+      }
     });
 
     if (hasAwardedAnyPrize) {
@@ -288,7 +290,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
       setTreasuryBalanceUSD(freshTreasury);
       setFinancialLogs(getClubFinancialLogs(selectedClub.id));
     }
-  }, [selectedClub.id]);
+  }, [selectedClub.id, gameSeed]);
 
   const runPrizeValidationRoutine = (): PrizeValidationReport => {
     const report = validateAndSyncAllCompetitionPrizes();
@@ -491,6 +493,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     clearScheduleCache();
     clearRosterMemoryCache();
     clearCupEngineMemoryCache();
+    clearBlockedMatchesCache();
 
     setSelectedClub(clubToUse);
     setGameRound(1);
@@ -543,11 +546,20 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
 
   const resetAllToCleanGame = () => {
     wipeAllGameSaves();
+    clearStorageCache();
     clearScheduleCache();
     clearRosterMemoryCache();
     clearCupEngineMemoryCache();
+    clearBlockedMatchesCache();
     setHasSavedGame(false);
     const defaultClub = JSON.parse(JSON.stringify(CENTRAL_CLUBS[0]));
+    const newSeed = Date.now();
+    const newSeedStr = newSeed.toString();
+    // Update active game seed BEFORE writing any clean state (treasury, stats, cups)
+    localStorage.setItem('cm_game_seed', newSeedStr);
+    setActiveGameSeed(newSeedStr);
+    setGameSeed(newSeed);
+
     setSelectedClub(defaultClub);
     setViewingClubId(null);
     setViewingLeagueId(null);
@@ -559,10 +571,6 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     setRecordedResults({});
     setAllClubsState(JSON.parse(JSON.stringify(ALL_DATABASE_CLUBS)));
     resetStoredPlayerStats();
-    const newSeed = Date.now();
-    const newSeedStr = newSeed.toString();
-    localStorage.setItem('cm_game_seed', newSeedStr);
-    setGameSeed(newSeed);
     resetAllCupTournaments(newSeed);
     const defaultTreasury = parseFormattedCurrency(defaultClub.budgetFormatted);
     setTreasuryBalanceUSD(defaultTreasury);

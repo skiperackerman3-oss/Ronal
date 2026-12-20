@@ -6,7 +6,7 @@ import {
   TournamentType,
   GoalEventRecord
 } from '../types';
-import { ALL_DATABASE_CLUBS, ALL_NATIONAL_CUPS } from '../data/clubs';
+import { ALL_DATABASE_CLUBS, ALL_NATIONAL_CUPS, ALL_TOURNAMENT_RULES } from '../data/clubs';
 import {
   generateLeagueSchedule,
   parseMatchDateTimeValue
@@ -32,7 +32,8 @@ export function formatDateForRound(round: number, year: number = 2026, tType: st
   const y = baseDate.getFullYear();
   return `${day} ${month} ${y}`;
 }
-import { getTotalSeasonRounds } from '../utils/playoffEngine';
+import { getTotalSeasonRounds, computePlayoffBracket } from '../utils/playoffEngine';
+import { calculateLeagueStandings } from '../utils/standingsEngine';
 import {
   getCompleteClubRoster,
   simulateMatchdayProgression,
@@ -232,7 +233,22 @@ export function processMatchRound(input: ProcessMatchRoundInput): ProcessMatchRo
       recordedResults,
       selectedClub.id
     );
-    const userMatches = schedule.filter(
+    const totalRegularRounds = ALL_TOURNAMENT_RULES[selectedClub.leagueId]?.totalRounds || 22;
+    let combinedMatches = schedule;
+    if (gameRound > totalRegularRounds) {
+      const standings = calculateLeagueStandings(leagueClubs, schedule);
+      const playoffData = computePlayoffBracket(
+        selectedClub.leagueId,
+        standings,
+        gameRound,
+        seasonYear,
+        tournamentType,
+        gameSeed,
+        recordedResults
+      );
+      combinedMatches = [...schedule, ...playoffData.liguillaMatches];
+    }
+    const userMatches = combinedMatches.filter(
       m => (m.homeTeam.id === selectedClub.id || m.awayTeam.id === selectedClub.id) && (m.week ?? m.round) === gameRound
     );
     if (userMatches.length > 0) {
@@ -448,6 +464,47 @@ export function processMatchRound(input: ProcessMatchRoundInput): ProcessMatchRo
         // en blocked_matches y no se genera ningún resultado ficticio ni marcador en recordedResults.
       }
     });
+
+    // Simulate background CPU vs CPU liguilla matches (playoffs & final) for the current round
+    const totalRegularRounds = ALL_TOURNAMENT_RULES[selectedClub.leagueId]?.totalRounds || 22;
+    if (gameRound > totalRegularRounds) {
+      const currentStorage = getSavedRecordedResults();
+      const standings = calculateLeagueStandings(leagueClubs, schedule);
+      const playoffData = computePlayoffBracket(
+        selectedClub.leagueId,
+        standings,
+        gameRound,
+        seasonYear,
+        tournamentType,
+        gameSeed,
+        currentStorage
+      );
+      const cpuLiguillaMatches = playoffData.liguillaMatches.filter(
+        m =>
+          (m.week ?? m.round) === gameRound &&
+          m.status !== 'POSTPONED' &&
+          m.status !== 'BLOCKED' &&
+          m.homeTeam.id !== selectedClub.id &&
+          m.awayTeam.id !== selectedClub.id
+      );
+
+      cpuLiguillaMatches.forEach(ligMatch => {
+        const latestStorage = getSavedRecordedResults();
+        if (!latestStorage[ligMatch.id]) {
+          const homeRoster = getCompleteClubRoster(ligMatch.homeTeam);
+          const awayRoster = getCompleteClubRoster(ligMatch.awayTeam);
+          const simRes = simulateFullMatch(ligMatch, homeRoster, awayRoster, selectedClub.id);
+          recordSingleMatchResult(
+            ligMatch.id,
+            simRes.homeGoals,
+            simRes.awayGoals,
+            simRes.matchState,
+            selectedClub,
+            gameSeed
+          );
+        }
+      });
+    }
   } catch (e) {
     console.error('Error simulating background league matches:', e);
   }
@@ -489,8 +546,8 @@ export function processMatchRound(input: ProcessMatchRoundInput): ProcessMatchRo
 
   // Calculate next round and date
   let nextRound = gameRound;
-  if (gameRound >= maxR) {
-    nextRound = maxR;
+  if (gameRound > maxR) {
+    nextRound = maxR + 1;
   } else {
     nextRound = gameRound + 1;
     setItemForCurrentSave('game_round', nextRound.toString());

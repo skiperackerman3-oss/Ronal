@@ -1,11 +1,12 @@
-import { 
-  migrateRecord, 
-  recordMatchStats, 
-  getStoredPlayerStats, 
+import {
+  migrateRecord,
+  recordMatchStats,
+  getCombinedPlayerStats,
   saveStoredPlayerStats,
-  createEmptyCompetitions
-} from './src/utils/playerStats.js';
-import { Player, ClubProfile, MatchState } from './src/types/index.js';
+  resetStoredPlayerStats
+} from './src/utils/playerStats';
+import { setActiveGameSeed } from './src/utils/saveManager';
+import { Player, ClubProfile, MatchState } from './src/types';
 
 // Setup Mock localStorage for Node.js test runner environment
 const storage: Record<string, string> = {};
@@ -187,8 +188,10 @@ try {
   // ==========================================
   console.log("\n🧪 3. Probando Carga Inicial de Partidos y Registro Separado...");
   
-  // Limpiar localStorage
+  // Limpiar localStorage y fijar semilla activa
   localStorage.clear();
+  setActiveGameSeed("test_stats_seed_1");
+  resetStoredPlayerStats();
 
   // Guardar nuestro registro inicial
   const initialStatsMap = {
@@ -199,8 +202,9 @@ try {
   // Partido 1: LIGA (1 Gol, 1 Asist)
   const p1State = createLivePlayerState(mockPlayer, 1, 1);
   const match1 = createMatchState('LIGA', p1State);
-  let updatedStats = recordMatchStats(match1, mockClubs);
-  let atom = updatedStats[mockPlayer.id];
+  recordMatchStats(match1, mockClubs);
+  let combined = getCombinedPlayerStats();
+  let atom = combined[mockPlayer.id] || combined[`${mockPlayer.id}_${mockClub.id}`];
 
   assert(atom.competitions.LIGA.goals === 8, "Liga Goles incrementó de 7 a 8.");
   assert(atom.competitions.LIGA.assists === 4, "Liga Asistencias incrementó de 3 a 4.");
@@ -209,22 +213,22 @@ try {
   assert(atom.assists === 4, "Asistencias totales incrementaron a 4.");
 
   // Partido 2: INTERNACIONAL (2 Goles, 0 Asist)
-  saveStoredPlayerStats(updatedStats);
   const p2State = createLivePlayerState(mockPlayer, 2, 0);
   const match2 = createMatchState('INTERNACIONAL', p2State);
-  updatedStats = recordMatchStats(match2, mockClubs);
-  atom = updatedStats[mockPlayer.id];
+  recordMatchStats(match2, mockClubs);
+  combined = getCombinedPlayerStats();
+  atom = combined[mockPlayer.id] || combined[`${mockPlayer.id}_${mockClub.id}`];
 
   assert(atom.competitions.INTERNACIONAL.goals === 2, "Internacional Goles es exactamente 2.");
   assert(atom.competitions.LIGA.goals === 8, "Liga Goles se mantuvo intacto en 8.");
   assert(atom.goals === 10, "Goles totales se sumaron correctamente (8 Liga + 2 Internacional = 10).");
 
   // Partido 3: COPA_NACIONAL (0 Goles, 1 Asist)
-  saveStoredPlayerStats(updatedStats);
   const p3State = createLivePlayerState(mockPlayer, 0, 1);
   const match3 = createMatchState('COPA_NACIONAL', p3State);
-  updatedStats = recordMatchStats(match3, mockClubs);
-  atom = updatedStats[mockPlayer.id];
+  recordMatchStats(match3, mockClubs);
+  combined = getCombinedPlayerStats();
+  atom = combined[mockPlayer.id] || combined[`${mockPlayer.id}_${mockClub.id}`];
 
   assert(atom.competitions.COPA_NACIONAL.goals === 0, "Copa Nacional Goles es 0.");
   assert(atom.competitions.COPA_NACIONAL.assists === 1, "Copa Nacional Asistencias es 1.");
@@ -240,43 +244,47 @@ try {
   
   // Limpiar y crear nuevo jugador de prueba
   localStorage.clear();
-  const freshStats: any = {};
-  saveStoredPlayerStats(freshStats);
+  setActiveGameSeed("test_stats_seed_2");
+  resetStoredPlayerStats();
+
+  const cardKey = `${mockPlayer.id}_${mockClub.id}`;
 
   // Recibir 2 amarillas en Liga
   let pCardState = createLivePlayerState(mockPlayer, 0, 0, true); // yellow card
   let matchCard = createMatchState('LIGA', pCardState);
-  let cardStats = recordMatchStats(matchCard, mockClubs);
-  saveStoredPlayerStats(cardStats);
+  recordMatchStats(matchCard, mockClubs);
 
   pCardState = createLivePlayerState(mockPlayer, 0, 0, true); // yellow card 2
   matchCard = createMatchState('LIGA', pCardState);
-  cardStats = recordMatchStats(matchCard, mockClubs);
-  saveStoredPlayerStats(cardStats);
+  recordMatchStats(matchCard, mockClubs);
+  let cardCombined = getCombinedPlayerStats();
+  let cardRec = cardCombined[cardKey] || cardCombined[mockPlayer.id];
 
-  assert(cardStats[mockPlayer.id].competitions.LIGA.yellowCards === 2, "Tiene 2 amarillas en Liga.");
-  assert(cardStats[mockPlayer.id].isSuspended === false, "No está suspendido con 2 amarillas.");
+  assert(cardRec.competitions.LIGA.yellowCards === 2, "Tiene 2 amarillas en Liga.");
+  assert(cardRec.isSuspended === false, "No está suspendido con 2 amarillas.");
 
   // Recibir 1 amarilla en Internacional (Total acumulado global = 3)
   pCardState = createLivePlayerState(mockPlayer, 0, 0, true); // yellow card en Internacional
   matchCard = createMatchState('INTERNACIONAL', pCardState);
-  cardStats = recordMatchStats(matchCard, mockClubs);
-  saveStoredPlayerStats(cardStats);
+  recordMatchStats(matchCard, mockClubs);
+  cardCombined = getCombinedPlayerStats();
+  cardRec = cardCombined[cardKey] || cardCombined[mockPlayer.id];
 
-  assert(cardStats[mockPlayer.id].competitions.LIGA.yellowCards === 2, "Sigue teniendo exactamente 2 amarillas en Liga.");
-  assert(cardStats[mockPlayer.id].competitions.INTERNACIONAL.yellowCards === 1, "Tiene exactamente 1 amarilla en Internacional.");
-  assert(cardStats[mockPlayer.id].yellowCards === 3, "Globalmente tiene 3 amarillas.");
-  assert(cardStats[mockPlayer.id].isSuspended === false, "¡No se suspende por acumulación entre competiciones distintas! (Correcto)");
+  assert(cardRec.competitions.LIGA.yellowCards === 2, "Sigue teniendo exactamente 2 amarillas en Liga.");
+  assert(cardRec.competitions.INTERNACIONAL.yellowCards === 1, "Tiene exactamente 1 amarilla en Internacional.");
+  assert(cardRec.yellowCards === 3, "Globalmente tiene 3 amarillas.");
+  assert(cardRec.isSuspended === false, "¡No se suspende por acumulación entre competiciones distintas! (Correcto)");
 
   // Recibir 3ª amarilla en Liga -> Debería suspenderse en Liga
   pCardState = createLivePlayerState(mockPlayer, 0, 0, true); // 3ª yellow card en Liga
   matchCard = createMatchState('LIGA', pCardState);
-  cardStats = recordMatchStats(matchCard, mockClubs);
-  saveStoredPlayerStats(cardStats);
+  recordMatchStats(matchCard, mockClubs);
+  cardCombined = getCombinedPlayerStats();
+  cardRec = cardCombined[cardKey] || cardCombined[mockPlayer.id];
 
-  assert(cardStats[mockPlayer.id].competitions.LIGA.yellowCards === 3, "Tiene 3 amarillas en Liga.");
-  assert(cardStats[mockPlayer.id].isSuspended === true, "Se suspende tras la 3ª amarilla en la misma competición (Liga).");
-  assert(cardStats[mockPlayer.id].suspensionReason?.includes("Liga") === true, "Motivo indica acumulación en Liga.");
+  assert(cardRec.competitions.LIGA.yellowCards === 3, "Tiene 3 amarillas en Liga.");
+  assert(cardRec.isSuspended === true, "Se suspende tras la 3ª amarilla en la misma competición (Liga).");
+  assert(cardRec.suspensionReason?.toLowerCase().includes("liga") === true, "Motivo indica acumulación en Liga.");
 
   // ==========================================
   // PRUEBA 22: CONTAMINACIÓN (COPA CENTROAMERICANA)
@@ -284,12 +292,14 @@ try {
   console.log("\n🧪 5. Probando Contaminación de Goles (Copa Centroamericana / Internacional)...");
   
   localStorage.clear();
+  setActiveGameSeed("test_stats_seed_3");
+  resetStoredPlayerStats();
   // Simular marcar 3 goles en la Copa Centroamericana (Internacional)
   const pCopaState = createLivePlayerState(mockPlayer, 3, 0);
   const matchCopa = createMatchState('INTERNACIONAL', pCopaState);
-  const finalStats = recordMatchStats(matchCopa, mockClubs);
-
-  const testPlayer = finalStats[mockPlayer.id];
+  recordMatchStats(matchCopa, mockClubs);
+  const finalStats = getCombinedPlayerStats();
+  const testPlayer = finalStats[`${mockPlayer.id}_${mockClub.id}`] || finalStats[mockPlayer.id];
   assert(testPlayer.competitions.INTERNACIONAL.goals === 3, "Se registraron 3 goles en competición Internacional.");
   assert(testPlayer.competitions.LIGA.goals === 0, "Liga se mantuvo impecable y sin contaminación con 0 goles.");
   assert(testPlayer.goals === 3, "Los goles totales son 3.");

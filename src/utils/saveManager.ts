@@ -6,6 +6,10 @@
 
 let inMemoryActiveSeed: string | null = null;
 
+function hasLocalStorage(): boolean {
+  return typeof localStorage !== 'undefined' && localStorage !== null;
+}
+
 export function setActiveGameSeed(seed: string | null): void {
   inMemoryActiveSeed = seed && seed.trim().length > 0 ? seed.trim() : null;
   clearStorageCache();
@@ -15,11 +19,15 @@ export function hasActiveGame(): boolean {
   if (inMemoryActiveSeed && inMemoryActiveSeed !== 'default_save') {
     return true;
   }
+  if (!hasLocalStorage()) {
+    return false;
+  }
   try {
     const saved = localStorage.getItem('cm_game_seed');
     const savedClub = localStorage.getItem('cm_saved_club');
     return Boolean(saved && saved.trim().length > 0 && saved !== 'default_save' && savedClub);
-  } catch {
+  } catch (err) {
+    console.error('[saveManager] Error checking active game state:', err);
     return false;
   }
 }
@@ -28,12 +36,17 @@ export function getActiveGameSeed(): string {
   if (inMemoryActiveSeed && inMemoryActiveSeed.trim().length > 0) {
     return inMemoryActiveSeed.trim();
   }
+  if (!hasLocalStorage()) {
+    return '';
+  }
   try {
     const saved = localStorage.getItem('cm_game_seed');
     if (saved && saved.trim().length > 0) {
       return saved.trim();
     }
-  } catch {}
+  } catch (err) {
+    console.error('[saveManager] Error reading active game seed:', err);
+  }
   return '';
 }
 
@@ -57,11 +70,15 @@ export function getItemForCurrentSave(baseKey: string): string | null {
   if (storageCache.has(key)) {
     return storageCache.get(key) ?? null;
   }
+  if (!hasLocalStorage()) {
+    return null;
+  }
   try {
     const value = localStorage.getItem(key);
     storageCache.set(key, value);
     return value;
-  } catch {
+  } catch (err) {
+    console.error(`[saveManager] Error reading "${key}" from localStorage:`, err);
     return null;
   }
 }
@@ -70,10 +87,23 @@ export function getItemForCurrentSave(baseKey: string): string | null {
  * Frees up local storage by removing duplicate transient caches without deleting existing game saves.
  */
 export function purgeObsoleteStorageKeys(): void {
+  const currentSeed = getActiveGameSeed();
+  if (!currentSeed || currentSeed === 'default_save') return;
+  const currentPrefix = `cm_${currentSeed}_`;
+
+  if (!hasLocalStorage()) {
+    for (const key of Array.from(storageCache.keys())) {
+      if (
+        key.startsWith(`${currentPrefix}transient_`) ||
+        key.startsWith(`${currentPrefix}temp_`)
+      ) {
+        storageCache.delete(key);
+      }
+    }
+    return;
+  }
+
   try {
-    const currentSeed = getActiveGameSeed();
-    if (!currentSeed || currentSeed === 'default_save') return;
-    const currentPrefix = `cm_${currentSeed}_`;
     const keysToRemove: string[] = [];
 
     for (let i = 0; i < localStorage.length; i++) {
@@ -93,9 +123,13 @@ export function purgeObsoleteStorageKeys(): void {
       try {
         localStorage.removeItem(k);
         storageCache.delete(k);
-      } catch {}
+      } catch (removeErr) {
+        console.error(`[saveManager] Error removing obsolete key "${k}":`, removeErr);
+      }
     });
-  } catch {}
+  } catch (err) {
+    console.error('[saveManager] Error purging obsolete storage keys:', err);
+  }
 }
 
 export function setItemForCurrentSave(baseKey: string, value: string): void {
@@ -104,9 +138,14 @@ export function setItemForCurrentSave(baseKey: string, value: string): void {
     return;
   }
   const key = getSaveStorageKey(baseKey);
-  storageCache.set(key, value);
+  if (!hasLocalStorage()) {
+    storageCache.set(key, value);
+    return;
+  }
   try {
     localStorage.setItem(key, value);
+    // Update cache ONLY after localStorage.setItem succeeds
+    storageCache.set(key, value);
   } catch (err: any) {
     // Check if quota was exceeded
     const isQuotaError =
@@ -115,16 +154,22 @@ export function setItemForCurrentSave(baseKey: string, value: string): void {
         err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
         err.code === 22 ||
         err.code === 1014 ||
-        (err.message && err.message.includes('quota')));
+        (typeof err.message === 'string' && err.message.toLowerCase().includes('quota')));
 
     if (isQuotaError) {
       purgeObsoleteStorageKeys();
       try {
         localStorage.setItem(key, value);
+        storageCache.set(key, value);
+        return;
       } catch (retryErr) {
-        // Fail gracefully
+        console.error(`[saveManager] Failed to persist "${key}" after quota purge:`, retryErr);
+        throw retryErr;
       }
     }
+
+    console.error(`[saveManager] Failed to persist "${key}" to localStorage:`, err);
+    throw err;
   }
 }
 
@@ -133,35 +178,59 @@ export function removeItemForCurrentSave(baseKey: string): void {
   if (!seed || seed === 'default_save') {
     return;
   }
-  try {
-    const key = getSaveStorageKey(baseKey);
+  const key = getSaveStorageKey(baseKey);
+  if (!hasLocalStorage()) {
     storageCache.delete(key);
+    return;
+  }
+  try {
     localStorage.removeItem(key);
-  } catch {}
+    storageCache.delete(key);
+  } catch (err) {
+    console.error(`[saveManager] Failed to remove "${key}" from localStorage:`, err);
+    throw err;
+  }
 }
 
 export function wipeGameSave(seed: string): void {
-  try {
-    const prefix = `cm_${seed}_`;
-    for (const key of Array.from(storageCache.keys())) {
-      if (key.startsWith(prefix) || key.includes(seed)) {
-        storageCache.delete(key);
-      }
+  const normalizedSeed = (seed || '').trim();
+  if (!normalizedSeed) return;
+
+  const prefix = `cm_${normalizedSeed}_`;
+  for (const key of Array.from(storageCache.keys())) {
+    if (key.startsWith(prefix)) {
+      storageCache.delete(key);
     }
+  }
+
+  if (!hasLocalStorage()) {
+    return;
+  }
+
+  try {
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (key && (key.startsWith(prefix) || key.includes(seed))) {
+      if (key && key.startsWith(prefix)) {
         keysToRemove.push(key);
       }
     }
     keysToRemove.forEach(k => localStorage.removeItem(k));
-  } catch {}
+  } catch (err) {
+    console.error(`[saveManager] Error wiping game save "${normalizedSeed}":`, err);
+    throw err;
+  }
 }
 
 export function wipeAllGameSaves(): void {
+  inMemoryActiveSeed = null;
+  storageCache.clear();
+
+  if (!hasLocalStorage()) {
+    return;
+  }
+
   try {
-    storageCache.clear();
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
@@ -180,5 +249,8 @@ export function wipeAllGameSaves(): void {
     localStorage.removeItem('cm_saved_club');
     localStorage.removeItem('cm_season_year');
     localStorage.removeItem('cm_tournament_type');
-  } catch {}
+  } catch (err) {
+    console.error('[saveManager] Error wiping all game saves:', err);
+    throw err;
+  }
 }

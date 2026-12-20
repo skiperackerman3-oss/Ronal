@@ -1,5 +1,5 @@
 import { Player, ClubProfile, MatchState } from '../types';
-import { getCompleteClubRoster } from './players';
+import { registry } from './finance';
 import { getItemForCurrentSave, setItemForCurrentSave, removeItemForCurrentSave } from './saveManager';
 
 export type CompetitionType = 'LIGA' | 'COPA_NACIONAL' | 'INTERNACIONAL';
@@ -89,6 +89,84 @@ export function createEmptyCompetitions() {
  * Migrate legacy player_league_stats data into the 3 new canonical buckets.
  * Executes once and removes player_league_stats forever.
  */
+/**
+ * Migrates a single legacy flat player stats record into the structured 3-competition format.
+ * Idempotent: calling it on an already-migrated record preserves existing competition buckets.
+ */
+export function migrateRecord(rec: any): PlayerStatsRecord {
+  const existingComps = rec?.competitions;
+  const competitions = existingComps
+    ? {
+        LIGA: { ...createEmptyCompetitionStats(), ...(existingComps.LIGA || {}) },
+        COPA_NACIONAL: { ...createEmptyCompetitionStats(), ...(existingComps.COPA_NACIONAL || {}) },
+        INTERNACIONAL: { ...createEmptyCompetitionStats(), ...(existingComps.INTERNACIONAL || {}) },
+      }
+    : {
+        LIGA: {
+          matchesPlayed: rec?.matchesPlayed || 0,
+          goals: rec?.goals || 0,
+          assists: rec?.assists || 0,
+          yellowCards: rec?.yellowCards || 0,
+          redCards: rec?.redCards || 0,
+          ratingAvgSum: rec?.ratingAvgSum || 0,
+          isSuspended: !!rec?.isSuspended,
+          suspensionReason: rec?.suspensionReason,
+          suspensionMatchesRemaining: rec?.suspensionRoundsRemaining || 0,
+        },
+        COPA_NACIONAL: createEmptyCompetitionStats(),
+        INTERNACIONAL: createEmptyCompetitionStats(),
+      };
+
+  const goals = competitions.LIGA.goals + competitions.COPA_NACIONAL.goals + competitions.INTERNACIONAL.goals;
+  const assists = competitions.LIGA.assists + competitions.COPA_NACIONAL.assists + competitions.INTERNACIONAL.assists;
+  const yellowCards = competitions.LIGA.yellowCards + competitions.COPA_NACIONAL.yellowCards + competitions.INTERNACIONAL.yellowCards;
+  const redCards = competitions.LIGA.redCards + competitions.COPA_NACIONAL.redCards + competitions.INTERNACIONAL.redCards;
+  const matchesPlayed = competitions.LIGA.matchesPlayed + competitions.COPA_NACIONAL.matchesPlayed + competitions.INTERNACIONAL.matchesPlayed;
+  const ratingAvgSum = competitions.LIGA.ratingAvgSum + competitions.COPA_NACIONAL.ratingAvgSum + competitions.INTERNACIONAL.ratingAvgSum;
+
+  return {
+    playerId: rec?.playerId || '',
+    playerName: rec?.playerName || 'Jugador',
+    clubId: rec?.clubId || '',
+    clubName: rec?.clubName || '',
+    clubFlag: rec?.clubFlag || '',
+    leagueId: rec?.leagueId || '',
+    position: rec?.position || 'MED',
+    rating: rec?.rating || 65,
+    competitions,
+    goals,
+    assists,
+    yellowCards,
+    redCards,
+    matchesPlayed,
+    ratingAvgSum,
+    isSuspended: !!(competitions.LIGA.isSuspended || competitions.COPA_NACIONAL.isSuspended || competitions.INTERNACIONAL.isSuspended),
+    suspensionReason: competitions.LIGA.suspensionReason || competitions.COPA_NACIONAL.suspensionReason || competitions.INTERNACIONAL.suspensionReason,
+    suspensionRoundsRemaining: Math.max(
+      competitions.LIGA.suspensionMatchesRemaining || 0,
+      competitions.COPA_NACIONAL.suspensionMatchesRemaining || 0,
+      competitions.INTERNACIONAL.suspensionMatchesRemaining || 0
+    ),
+    isInjured: !!rec?.isInjured,
+    injuryName: rec?.injuryName,
+    injuryWeeksRemaining: rec?.injuryWeeksRemaining || 0,
+  };
+}
+
+/**
+ * Convenience helper to persist a LeagueStatsMap into a specific competition bucket (defaults to LIGA).
+ */
+export function saveStoredPlayerStats(
+  statsMap: LeagueStatsMap,
+  compType: CompetitionType = 'LIGA'
+): void {
+  const existing = getCompetitionStatsBucket(compType);
+  saveCompetitionStatsBucket(compType, {
+    processedMatchIds: existing.processedMatchIds,
+    statsMap,
+  });
+}
+
 export function migrateLegacyPlayerStatsIfNeeded(): void {
   try {
     const rawLegacy = getItemForCurrentSave(LEGACY_STORAGE_KEY);
@@ -487,7 +565,7 @@ export function recordMatchStats(
   // Decrement suspensions in this competition for non-newly suspended players
   const decrementTeamSuspensions = (club: ClubProfile | undefined) => {
     if (!club) return;
-    const roster = getCompleteClubRoster(club);
+    const roster = registry.getCompleteRoster ? registry.getCompleteRoster(club) : (club.players || []);
     roster.forEach(player => {
       const pKey = `${player.id}_${club.id}`;
       const rec = statsMap[pKey] || statsMap[player.id];
@@ -582,7 +660,7 @@ export function ensureSeededLeaguePlayerStats(leagueId: string, leagueClubs: Clu
 
   leagueClubs.forEach(club => {
     if (!club) return;
-    const roster = getCompleteClubRoster(club);
+    const roster = registry.getCompleteRoster ? registry.getCompleteRoster(club) : (club.players || []);
     if (!roster) return;
 
     roster.forEach(p => {

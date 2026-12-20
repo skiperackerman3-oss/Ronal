@@ -1,6 +1,6 @@
 import { ScheduledMatch } from '../types';
 import { getItemForCurrentSave, setItemForCurrentSave } from './saveManager';
-import { getRoundDate } from './scheduleGenerator';
+import { getRoundDate } from './scheduleCache';
 
 export interface PostponedMatchRecord {
   matchId: string;
