@@ -45,6 +45,7 @@ import {
 import { getCompleteClubRoster, saveClubRoster } from '../utils/players';
 import { creditClubTreasury } from '../services/treasuryService';
 import { recordPlayerClubTransfer } from '../utils/playerCareerEngine';
+import { flushStorageNow } from '../platform/storageFactory';
 import { Player } from '../types';
 
 export const FichajesPage: React.FC = () => {
@@ -361,6 +362,9 @@ export const FichajesPage: React.FC = () => {
       setMarketPlayers(prev => prev.filter(p => p.id !== negotiationPlayer.id));
     }
 
+    void flushStorageNow().catch(err => {
+      console.error('[FichajesPage] Flush tras fichaje/contrato falló:', err);
+    });
     setToastMessage(`¡El contrato de ${negotiationPlayer.name} ha sido firmado y ya es parte de tu plantilla!`);
     setTimeout(() => setToastMessage(null), 5000);
 

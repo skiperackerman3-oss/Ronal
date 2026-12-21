@@ -1,10 +1,10 @@
 import React, { StrictMode, Component, ErrorInfo, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import App from './App.tsx';
 import './index.css';
 import { setupAndroidBackButton } from './native/setupAndroidBackButton';
-
-setupAndroidBackButton();
+import { bootstrapStorage } from './platform/bootstrapStorage';
+import { BootSplash } from './components/common/BootSplash';
+import { StorageErrorBanner } from './components/common/StorageErrorBanner';
 
 class ErrorBoundary extends React.Component<{children: ReactNode}, {hasError: boolean, error: Error | null}> {
   state: {hasError: boolean, error: Error | null};
@@ -39,10 +39,33 @@ class ErrorBoundary extends React.Component<{children: ReactNode}, {hasError: bo
   }
 }
 
-createRoot(document.getElementById('root')!).render(
+const root = createRoot(document.getElementById('root')!);
+
+root.render(
   <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </StrictMode>,
+    <BootSplash />
+  </StrictMode>
 );
+
+async function boot(): Promise<void> {
+  try {
+    await bootstrapStorage();
+  } catch (err) {
+    console.error('[main] bootstrapStorage falló; se continúa con el adaptador web por defecto:', err);
+  }
+
+  setupAndroidBackButton();
+
+  const { default: App } = await import('./App');
+
+  root.render(
+    <StrictMode>
+      <ErrorBoundary>
+        <App />
+        <StorageErrorBanner />
+      </ErrorBoundary>
+    </StrictMode>
+  );
+}
+
+void boot();

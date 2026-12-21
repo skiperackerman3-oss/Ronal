@@ -1,7 +1,7 @@
 import { ClubProfile } from '../types';
 import { LEAGUE_ECONOMIES, calculateClubFinancials, calculateClubBaselineProjection, getTierBudgetLimits } from './finance';
 import { getClubFacilityData, formatMoneyAmount } from './clubService';
-import { getItemForCurrentSave, setItemForCurrentSave } from './saveManager';
+import { getItemForCurrentSave, setItemForCurrentSave, getGlobalStorageItem } from './saveManager';
 
 export type SponsorshipCategory = 
   | 'main_shirt' 
@@ -421,7 +421,7 @@ export function getClubSponsorshipContracts(club: ClubProfile): SponsorContract[
 
   let userClubId = '';
   try {
-    userClubId = localStorage.getItem('cm_saved_club') || '';
+    userClubId = getGlobalStorageItem('cm_saved_club') || '';
   } catch {}
 
   if (saved) {

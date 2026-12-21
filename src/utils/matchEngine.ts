@@ -1,6 +1,7 @@
 import { ClubProfile, Player, ScheduledMatch, Mentality, Formation, MatchEvent, LiveMatchPlayerState, MatchState } from '../types';
 import { getStoredPlayerStats, isPlayerSuspendedForCompetition } from './playerStats';
 import { resolveStartingXI, calculateStartingXIOvr } from './players';
+import { getActiveGameSeed } from './saveManager';
 
 const INJURY_NAMES = [
   'Tirón en el isquiotibial',
@@ -383,7 +384,7 @@ export function createInitialMatchState(
   let gameSeedStr = 'seed';
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      gameSeedStr = window.localStorage.getItem('cm_game_seed') || 'seed';
+      gameSeedStr = getActiveGameSeed() || 'seed';
     }
   } catch (e) {
     // ignore

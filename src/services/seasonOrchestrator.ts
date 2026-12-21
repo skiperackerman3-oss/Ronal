@@ -5,7 +5,8 @@ import { formatDateForRound } from './matchOrchestrator';
 import { calculateLeagueStandings } from '../utils/standingsEngine';
 import { LEAGUE_ECONOMIES } from '../utils/finance';
 import { creditClubTreasury, getClubTreasury, initializeClubTreasury } from './treasuryService';
-import { setItemForCurrentSave } from '../utils/saveManager';
+import { setItemForCurrentSave, setGlobalStorageItem } from '../utils/saveManager';
+import { flushStorageNow } from '../platform/storageFactory';
 import { resetStoredPlayerStats } from '../utils/playerStats';
 import { archiveCurrentSeasonPlayerStats } from '../utils/playerCareerEngine';
 import { resetAllCupTournaments, clearCupEngineMemoryCache } from '../utils/cupTournamentEngine';
@@ -242,8 +243,8 @@ export function processSeasonTransition(input: ProcessSeasonTransitionInput): Pr
   let currentTreasury = getClubTreasury(updatedSelectedClub.id);
 
   try {
-    localStorage.setItem('cm_season_year', nextYear.toString());
-    localStorage.setItem('cm_tournament_type', nextType);
+    setGlobalStorageItem('cm_season_year', nextYear.toString());
+    setGlobalStorageItem('cm_tournament_type', nextType);
 
     initializeClubTreasury(updatedSelectedClub.id, currentTreasury, true);
     currentTreasury = getClubTreasury(updatedSelectedClub.id);
@@ -251,6 +252,9 @@ export function processSeasonTransition(input: ProcessSeasonTransitionInput): Pr
     setItemForCurrentSave('game_round', '1');
     setItemForCurrentSave('recorded_results', JSON.stringify({}));
     setItemForCurrentSave(`payroll_logs_${updatedSelectedClub.id}`, JSON.stringify([]));
+    void flushStorageNow().catch(err => {
+      console.error('[seasonOrchestrator] Flush tras cambio de temporada falló:', err);
+    });
   } catch {}
 
   return {
