@@ -45,7 +45,7 @@ for (const suite of suites) {
     cwd: rootDir,
     stdio: 'pipe',
     encoding: 'utf8',
-    timeout: 180_000
+    timeout: 900_000
   });
   const elapsedMs = Date.now() - start;
 

@@ -433,5 +433,9 @@ export function initializeClubTreasury(clubId: string, initialBudgetUSD: number,
     if (resetLogs) {
       setItemForCurrentSave(`financial_logs_${clubId}`, JSON.stringify([]));
     }
-  } catch {}
+  } catch (err) {
+    // CIERRE QA ETAPA 1: no ocultar fallos reales de persistencia (p. ej. QuotaExceededError).
+    // Se registra explícitamente; no se relanza para conservar el flujo de inicio/reset de partida.
+    console.error(`[treasuryService] Failed to initialize treasury for club "${clubId}":`, err);
+  }
 }

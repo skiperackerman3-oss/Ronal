@@ -2,6 +2,8 @@ import { ClubProfile, ScheduledMatch, TournamentRules, StandingRow } from '../ty
 import { ALL_TOURNAMENT_RULES } from '../data/clubs';
 import { generateScore } from './scheduleGenerator';
 import { getCompleteClubRoster, calculateStartingXIOvr, resolveStartingXI } from './players';
+import { getBlockedMatches } from './blockedMatchesManager';
+import { getPostponedMatchesRecords } from './matchRescheduler';
 
 export interface LiguillaSeries {
   id: string;
@@ -93,6 +95,30 @@ function getLiguillaDate(regularRounds: number, liguillaStep: number, seasonYear
   const year = baseDate.getFullYear();
 
   return `${dayName} ${day} ${month} ${year}`;
+}
+
+type RecordedScore = { homeScore: number; awayScore: number } | undefined;
+
+function hasValidRecordedScore(recorded: RecordedScore): recorded is { homeScore: number; awayScore: number } {
+  return (
+    !!recorded &&
+    typeof recorded.homeScore === 'number' &&
+    Number.isFinite(recorded.homeScore) &&
+    typeof recorded.awayScore === 'number' &&
+    Number.isFinite(recorded.awayScore)
+  );
+}
+
+function getUnresolvedStatus(
+  matchId: string,
+  recorded: RecordedScore,
+  blocked: Record<string, unknown>,
+  postponed: Record<string, { status: string }>
+): 'BLOCKED' | 'POSTPONED' | null {
+  if (blocked[matchId]) return 'BLOCKED';
+  const rec = postponed[matchId];
+  if (rec && rec.status === 'POSTPONED' && !recorded) return 'POSTPONED';
+  return null;
 }
 
 export function getLiguillaExtraRounds(leagueId: string): number {
@@ -401,19 +427,33 @@ export function computePlayoffBracket(
     }
   }
 
-  const seedFinalIda = hashString(`${leagueId}_${seasonYear}_${tournamentType}_final_ida_${finalLow.id}_vs_${finalHigh.id}_seed${gameSeed}`);
-  const seedFinalVuelta = hashString(`${leagueId}_${seasonYear}_${tournamentType}_final_vuelta_${finalHigh.id}_vs_${finalLow.id}_seed${gameSeed}`);
-
-  const { homeGoals: hGFIda, awayGoals: aGFIda } = generateLiguillaScore(finalLow, finalHigh, createPRNG(seedFinalIda));
-  const { homeGoals: hGFVuelta, awayGoals: aGFVuelta } = generateLiguillaScore(finalHigh, finalLow, createPRNG(seedFinalVuelta));
+  // (Marcadores sintéticos de la Gran Final eliminados: solo cuentan resultados reales registrados.)
 
   const idFinalIda = `liguilla_${leagueId}_${seasonYear}_${tournamentType}_final_ida_${finalLow.id}_vs_${finalHigh.id}`;
   const idFinalVuelta = `liguilla_${leagueId}_${seasonYear}_${tournamentType}_final_vuelta_${finalHigh.id}_vs_${finalLow.id}`;
   const recordedFinalIda = recordedResults[idFinalIda];
   const recordedFinalVuelta = recordedResults[idFinalVuelta];
 
-  const isFinishedFinalIda = !!recordedFinalIda || currentRound > rFinalIda;
-  const isFinishedFinalVuelta = !!recordedFinalVuelta || currentRound > rFinalVuelta;
+  // CIERRE QA ETAPA 1: la Gran Final solo se considera disputada si existe un resultado
+  // REAL registrado en recordedResults y el partido no está BLOCKED ni POSTPONED.
+  // Nunca se usa el marcador sintético (generateLiguillaScore) para la final, aunque
+  // currentRound > rFinalVuelta.
+  const blockedFinalMatches = getBlockedMatches();
+  const postponedFinalMatches = getPostponedMatchesRecords();
+  const isFinalMatchUnresolved = (matchId: string, recorded: { homeScore: number; awayScore: number } | undefined): boolean => {
+    if (blockedFinalMatches[matchId]) return true;
+    const postponed = postponedFinalMatches[matchId];
+    if (postponed && postponed.status === 'POSTPONED' && !recorded) return true;
+    return false;
+  };
+  const hasRecordedFinalIda = hasValidRecordedScore(recordedFinalIda) && !isFinalMatchUnresolved(idFinalIda, recordedFinalIda);
+  const hasRecordedFinalVuelta = hasValidRecordedScore(recordedFinalVuelta) && !isFinalMatchUnresolved(idFinalVuelta, recordedFinalVuelta);
+
+  const isFinishedFinalIda = hasRecordedFinalIda;
+  const isFinishedFinalVuelta = hasRecordedFinalVuelta;
+
+  const finalIdaBlockedOrPostponed = getUnresolvedStatus(idFinalIda, recordedFinalIda, blockedFinalMatches, postponedFinalMatches);
+  const finalVueltaBlockedOrPostponed = getUnresolvedStatus(idFinalVuelta, recordedFinalVuelta, blockedFinalMatches, postponedFinalMatches);
 
   const finalIdaMatch: ScheduledMatch = {
     id: idFinalIda,
@@ -428,9 +468,9 @@ export function computePlayoffBracket(
     stadium: finalLow.stadium,
     competitionType: 'LIGA',
     competitionName: 'Liguilla • Gran Final Ida',
-    status: isFinishedFinalIda ? 'FINISHED' : 'SCHEDULED',
-    homeScore: isFinishedFinalIda ? (recordedFinalIda ? recordedFinalIda.homeScore : hGFIda) : undefined,
-    awayScore: isFinishedFinalIda ? (recordedFinalIda ? recordedFinalIda.awayScore : aGFIda) : undefined
+    status: isFinishedFinalIda ? 'FINISHED' : (finalIdaBlockedOrPostponed ?? 'SCHEDULED'),
+    homeScore: isFinishedFinalIda ? recordedFinalIda.homeScore : undefined,
+    awayScore: isFinishedFinalIda ? recordedFinalIda.awayScore : undefined
   };
 
   const finalVueltaMatch: ScheduledMatch = {
@@ -446,9 +486,9 @@ export function computePlayoffBracket(
     stadium: finalHigh.stadium,
     competitionType: 'LIGA',
     competitionName: 'Liguilla • Gran Final Vuelta',
-    status: isFinishedFinalVuelta ? 'FINISHED' : 'SCHEDULED',
-    homeScore: isFinishedFinalVuelta ? (recordedFinalVuelta ? recordedFinalVuelta.homeScore : hGFVuelta) : undefined,
-    awayScore: isFinishedFinalVuelta ? (recordedFinalVuelta ? recordedFinalVuelta.awayScore : aGFVuelta) : undefined
+    status: isFinishedFinalVuelta ? 'FINISHED' : (finalVueltaBlockedOrPostponed ?? 'SCHEDULED'),
+    homeScore: isFinishedFinalVuelta ? recordedFinalVuelta.homeScore : undefined,
+    awayScore: isFinishedFinalVuelta ? recordedFinalVuelta.awayScore : undefined
   };
 
   liguillaMatches.push(finalIdaMatch, finalVueltaMatch);
@@ -458,11 +498,12 @@ export function computePlayoffBracket(
   let champion: ClubProfile | null = null;
   let runnerUp: ClubProfile | null = null;
 
-  if (isFinishedFinalVuelta) {
-    const actualHGIda = recordedFinalIda ? recordedFinalIda.homeScore : hGFIda;
-    const actualAGIda = recordedFinalIda ? recordedFinalIda.awayScore : aGFIda;
-    const actualHGVuelta = recordedFinalVuelta ? recordedFinalVuelta.homeScore : hGFVuelta;
-    const actualAGVuelta = recordedFinalVuelta ? recordedFinalVuelta.awayScore : aGFVuelta;
+  // El campeón solo se declara si AMBAS piernas de la final tienen resultado real registrado.
+  if (isFinishedFinalVuelta && hasRecordedFinalIda) {
+    const actualHGIda = recordedFinalIda.homeScore;
+    const actualAGIda = recordedFinalIda.awayScore;
+    const actualHGVuelta = recordedFinalVuelta.homeScore;
+    const actualAGVuelta = recordedFinalVuelta.awayScore;
 
     highFinalAgg = actualAGIda + actualHGVuelta;
     lowFinalAgg = actualHGIda + actualAGVuelta;
