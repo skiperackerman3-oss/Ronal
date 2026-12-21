@@ -445,7 +445,10 @@ export const GameHub: React.FC = () => {
                       <span>Reintentar Validación de Alineación</span>
                     </button>
                   </div>
-                ) : myNextMatch && myNextMatch.status !== 'FINISHED' && !recordedResults[myNextMatch.id] ? (
+                ) : myNextMatch &&
+                    (myNextMatch.homeTeam.id === selectedClub.id || myNextMatch.awayTeam.id === selectedClub.id) &&
+                    myNextMatch.status !== 'FINISHED' &&
+                    !recordedResults[myNextMatch.id] ? (
                   <>
                     <button
                       id="btn-play-match-hub-main"

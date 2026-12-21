@@ -11,14 +11,15 @@
  */
 
 import { BlockedMatchRecord, ScheduledMatch, Player } from '../types';
-import { getItemForCurrentSave, setItemForCurrentSave, removeItemForCurrentSave } from './saveManager';
-import { clearScheduleCache } from './scheduleGenerator';
+import { getActiveGameSeed, getItemForCurrentSave, setItemForCurrentSave, removeItemForCurrentSave } from './saveManager';
+import { clearScheduleCache } from './scheduleCache';
 import { resolveCanonicalLineup, translateBlockedReason, LineupResolutionResult } from './matchLineupAdapter';
 import { getCompleteClubRoster } from './players';
 
 const STORAGE_KEY = 'blocked_matches';
 
-let memoryCache: { raw: string | null; parsed: Record<string, BlockedMatchRecord> } = {
+let memoryCache: { seed: string | null; raw: string | null; parsed: Record<string, BlockedMatchRecord> } = {
+  seed: null,
   raw: null,
   parsed: {}
 };
@@ -27,7 +28,7 @@ let memoryCache: { raw: string | null; parsed: Record<string, BlockedMatchRecord
  * Resets the in-memory cache of blocked matches.
  */
 export function clearBlockedMatchesCache(): void {
-  memoryCache = { raw: null, parsed: {} };
+  memoryCache = { seed: null, raw: null, parsed: {} };
 }
 
 /**
@@ -35,20 +36,21 @@ export function clearBlockedMatchesCache(): void {
  */
 export function getBlockedMatches(): Record<string, BlockedMatchRecord> {
   try {
+    const activeSeed = getActiveGameSeed() || null;
     const raw = getItemForCurrentSave(STORAGE_KEY);
     if (!raw) {
-      memoryCache = { raw: null, parsed: {} };
+      memoryCache = { seed: activeSeed, raw: null, parsed: {} };
       return {};
     }
-    if (memoryCache.raw === raw) {
+    if (memoryCache.seed === activeSeed && memoryCache.raw === raw) {
       return memoryCache.parsed;
     }
     const parsed = JSON.parse(raw);
     if (typeof parsed !== 'object' || parsed === null) {
-      memoryCache = { raw, parsed: {} };
+      memoryCache = { seed: activeSeed, raw, parsed: {} };
       return {};
     }
-    memoryCache = { raw, parsed };
+    memoryCache = { seed: activeSeed, raw, parsed };
     return parsed;
   } catch (err) {
     console.error('Error reading blocked matches from storage:', err);
@@ -73,7 +75,7 @@ export function saveBlockedMatch(record: BlockedMatchRecord): void {
     };
     const raw = JSON.stringify(updated);
     setItemForCurrentSave(STORAGE_KEY, raw);
-    memoryCache = { raw, parsed: updated };
+    memoryCache = { seed: getActiveGameSeed() || null, raw, parsed: updated };
     clearScheduleCache();
   } catch (err) {
     console.error('Error saving blocked match:', err);
@@ -89,7 +91,7 @@ export function saveBlockedMatches(records: Record<string, BlockedMatchRecord>):
     const updated = { ...current, ...records };
     const raw = JSON.stringify(updated);
     setItemForCurrentSave(STORAGE_KEY, raw);
-    memoryCache = { raw, parsed: updated };
+    memoryCache = { seed: getActiveGameSeed() || null, raw, parsed: updated };
     clearScheduleCache();
   } catch (err) {
     console.error('Error saving blocked matches batch:', err);
@@ -107,7 +109,7 @@ export function removeBlockedMatch(matchId: string): void {
     delete updated[matchId];
     const raw = JSON.stringify(updated);
     setItemForCurrentSave(STORAGE_KEY, raw);
-    memoryCache = { raw, parsed: updated };
+    memoryCache = { seed: getActiveGameSeed() || null, raw, parsed: updated };
     clearScheduleCache();
   } catch (err) {
     console.error('Error removing blocked match:', err);
@@ -120,7 +122,7 @@ export function removeBlockedMatch(matchId: string): void {
 export function clearBlockedMatches(): void {
   try {
     removeItemForCurrentSave(STORAGE_KEY);
-    memoryCache = { raw: null, parsed: {} };
+    memoryCache = { seed: null, raw: null, parsed: {} };
     clearScheduleCache();
   } catch (err) {
     console.error('Error clearing blocked matches:', err);

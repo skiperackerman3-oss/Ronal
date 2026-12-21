@@ -2,7 +2,7 @@ import { ClubProfile, Player } from '../types';
 import { LEAGUE_ECONOMIES, calculateClubFinancials, parseFormattedCurrency, parseCapacity, formatMoneyAmount, registry } from './finance';
 import { getCompleteClubRoster } from './players';
 import { getItemForCurrentSave, setItemForCurrentSave } from './saveManager';
-import { isSameTeam } from './cupTournamentEngine';
+import { isSameTeam } from './teamNameUtils';
 import { getTrainingLevelConfig } from './trainingService';
 import { getMedicalLevelConfig } from './medicalService';
 import { getClubFinancialLogs } from '../services/treasuryService';

@@ -3,9 +3,9 @@
  * Ubicación: src/competitions/Internacionales/Concacaf/CopaCentroamericana/prizes.ts
  */
 
-import { DynamicCupTournamentState, CupPrizeEvent } from '../../../../utils/cupTournamentEngine';
+import { DynamicCupTournamentState, CupPrizeEvent } from '../../../../types/cup';
 import { ALL_DATABASE_CLUBS } from '../../../../data/clubs';
-import { isSameTeam } from '../../../../utils/cupTournamentEngine';
+import { isSameTeam } from '../../../../utils/teamNameUtils';
 import { COPA_CENTROAMERICANA_CONFIG } from './config';
 import { getItemForCurrentSave, setItemForCurrentSave } from '../../../../utils/saveManager';
 import { creditClubTreasury } from '../../../../services/treasuryService';
