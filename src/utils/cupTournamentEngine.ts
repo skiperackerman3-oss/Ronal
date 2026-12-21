@@ -18,7 +18,7 @@ import { ALL_DATABASE_CLUBS, ALL_NATIONAL_CUPS, ALL_INTERNATIONAL_COMPETITIONS, 
 import { getCompleteClubRoster, calculateStartingXIOvr, resolveStartingXI } from './players';
 import { simulateFullMatch } from './matchSimulator';
 import { recordMatchStats, getTopScorers } from './playerStats';
-import { getActiveGameSeed, getItemForCurrentSave, setItemForCurrentSave, removeItemForCurrentSave } from './saveManager';
+import { getActiveGameSeed, getItemForCurrentSave, setItemForCurrentSave, removeItemForCurrentSave, getGlobalStorageItem, removeRawStorageKey } from './saveManager';
 import type { DynamicCupTournamentState, CupPrizeEvent } from '../types/cup';
 export type { DynamicCupTournamentState, CupPrizeEvent };
 import { findClubByNameOrHint, normalizeTeamName, isSameTeam, clearFindClubCache } from './teamNameUtils';
@@ -930,7 +930,7 @@ export function getSingleCupStateFromStorage(cupId: string, gameSeed: number = 0
       
       // Auto-Repair Corrupted CCC state in Clausura early rounds
       if (cupId === 'concacaf_champions_cup') {
-        const isClausura = localStorage.getItem('cm_tournament_type') === 'Clausura';
+        const isClausura = getGlobalStorageItem('cm_tournament_type') === 'Clausura';
         const gameRound = parseInt(getItemForCurrentSave('game_round') || '1', 10);
         const isCorrupted = state.fixtureMatches && state.fixtureMatches.some(m => m.status === 'FINISHED');
         if (isClausura && gameRound <= 5 && isCorrupted) {
@@ -1081,7 +1081,7 @@ export function resetAllCupTournaments(gameSeed: number = 0) {
         removeItemForCurrentSave(`cup_state_${cupId}`);
         // Also remove legacy key just in case
         const legacyKey = `cm_${gameSeed}_save_${gameSeed}_${cupId}`;
-        localStorage.removeItem(legacyKey);
+        removeRawStorageKey(legacyKey);
       } catch {}
     });
   } catch {}

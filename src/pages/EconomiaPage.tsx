@@ -45,6 +45,7 @@ import {
   parseFormattedCurrency
 } from '../utils/finance';
 import { syncAndAwardCupPrizesForUser } from '../utils/cupTournamentEngine';
+import { getGlobalStorageItem } from '../utils/saveManager';
 import { ALL_DATABASE_CLUBS } from '../data/clubs';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 
@@ -67,7 +68,7 @@ export const EconomiaPage: React.FC = () => {
   // Auditar y forzar la persistencia de premios pendientes para asegurar que se reflejen en los ingresos
   useEffect(() => {
     if (selectedClub) {
-      const gameSeedStr = localStorage.getItem('cm_game_seed') || '0';
+      const gameSeedStr = getGlobalStorageItem('cm_game_seed') || '0';
       const gameSeed = parseInt(gameSeedStr, 10);
       const cupsToCheck = ['copa_centroamericana', 'concacaf_champions_cup', `copa_${selectedClub.leagueId}`];
       cupsToCheck.forEach(cupId => {

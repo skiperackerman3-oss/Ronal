@@ -31,6 +31,7 @@ import { calculateTransfermarktPlayer, getLeagueTierLevel } from '../utils/trans
 import { getStoredPlayerStats } from '../utils/playerStats';
 import { formatMoneyAmount } from '../utils/clubService';
 import { getItemForCurrentSave } from '../utils/saveManager';
+import { flushStorageNow } from '../platform/storageFactory';
 import { ContractRenewalModal } from '../components/club/ContractRenewalModal';
 import { PlayerProfileModal } from '../components/common/PlayerProfileModal';
 import { LineupTacticsModal } from '../components/club/LineupTacticsModal';
@@ -166,6 +167,9 @@ export const PlantillaPage: React.FC = () => {
     }
 
     setPlayerToRenew(null);
+    void flushStorageNow().catch(err => {
+      console.error('[PlantillaPage] Flush tras renovación de contrato falló:', err);
+    });
   };
 
   const handleScoutPlayer = (player: Player) => {
@@ -448,6 +452,9 @@ export const PlantillaPage: React.FC = () => {
         return next;
     });
 
+    void flushStorageNow().catch(err => {
+      console.error('[PlantillaPage] Flush tras venta de jugador falló:', err);
+    });
     setToastAlert(`¡Venta completada con éxito! ${playerToSell.name} fue transferido al ${sellOffer.clubName}.`);
     setPlayerToSell(null);
     setSellOffer(null);

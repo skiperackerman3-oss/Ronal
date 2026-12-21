@@ -46,6 +46,7 @@ import { calculateClubFinancials, parseFormattedCurrency, LEAGUE_ECONOMIES } fro
 import { getCompleteClubRoster, saveClubRoster } from '../../utils/players';
 import { creditClubTreasury } from '../../services/treasuryService';
 import { recordPlayerClubTransfer } from '../../utils/playerCareerEngine';
+import { flushStorageNow } from '../../platform/storageFactory';
 import { getStoredPlayerStats } from '../../utils/playerStats';
 import { generateLeagueSchedule } from '../../utils/scheduleGenerator';
 import { ClubEstadioInstalaciones } from './ClubEstadioInstalaciones';
@@ -252,6 +253,9 @@ export const ClubDetailView: React.FC<ClubDetailViewProps> = ({
         }
 
         showToast(`¡Felicidades! ${negotiationPlayer.name} se ha unido a tu plantilla.`);
+        void flushStorageNow().catch(err => {
+          console.error('[ClubDetailView] Flush tras fichaje falló:', err);
+        });
       }
     }
 

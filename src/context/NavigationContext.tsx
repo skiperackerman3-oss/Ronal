@@ -33,7 +33,8 @@ import { resetAllCupTournaments, simulateCupMatchesForRound, simulateCupMatch, g
 import { ALL_NATIONAL_CUPS } from '../data/clubs';
 import { parseFormattedCurrency, LEAGUE_ECONOMIES, getTierBudgetLimits, applyProgressiveAntiInflationTax } from '../utils/finance';
 import { formatMoneyAmount, findClubByQuery } from '../utils/clubService';
-import { getItemForCurrentSave, setItemForCurrentSave, wipeGameSave, wipeAllGameSaves, setActiveGameSeed, clearStorageCache } from '../utils/saveManager';
+import { getItemForCurrentSave, setItemForCurrentSave, wipeGameSave, wipeAllGameSaves, setActiveGameSeed, clearStorageCache, getGlobalStorageItem, setGlobalStorageItem } from '../utils/saveManager';
+import { flushStorageNow } from '../platform/storageFactory';
 import { clearBlockedMatchesCache } from '../utils/blockedMatchesManager';
 import {
   FinancialLogEntry,
@@ -152,7 +153,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
   const [activeScreen, setActiveScreen] = useState<ScreenId>('plantilla');
   const [selectedClub, setSelectedClub] = useState<ClubProfile>(() => {
     try {
-      const savedClubId = localStorage.getItem('cm_saved_club');
+      const savedClubId = getGlobalStorageItem('cm_saved_club');
       let base = CENTRAL_CLUBS[0];
       if (savedClubId) {
         const found = ALL_DATABASE_CLUBS.find(c => c.id === savedClubId);
@@ -196,7 +197,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
   const viewingClub = React.useMemo(() => allClubsState.find(c => c.id === viewingClubId) || selectedClub, [viewingClubId, selectedClub, allClubsState]);
   const [hasSavedGame, setHasSavedGame] = useState<boolean>(() => {
     try {
-      return Boolean(localStorage.getItem('cm_saved_club') && localStorage.getItem('cm_game_seed'));
+      return Boolean(getGlobalStorageItem('cm_saved_club') && getGlobalStorageItem('cm_game_seed'));
     } catch {
       return false;
     }
@@ -206,7 +207,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
   const [tournamentType, setTournamentType] = useState<TournamentType>('Apertura');
   const [seasonHistory, setSeasonHistory] = useState<SeasonHistoryEntry[]>([]);
   const [gameSeed, setGameSeed] = useState<number>(() => {
-    const saved = localStorage.getItem('cm_game_seed');
+    const saved = getGlobalStorageItem('cm_game_seed');
     return saved ? parseInt(saved, 10) : Date.now();
   });
   const [recordedResults, setRecordedResults] = useState<Record<string, RecordedMatchResult>>(() => {
@@ -405,7 +406,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
   // Load saved preference & history
   useEffect(() => {
     try {
-      const savedClubId = localStorage.getItem('cm_saved_club');
+      const savedClubId = getGlobalStorageItem('cm_saved_club');
       if (savedClubId) {
         const found = ALL_DATABASE_CLUBS.find(c => c.id === savedClubId);
         if (found) {
@@ -427,12 +428,12 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
         }
       }
 
-      const savedType = localStorage.getItem('cm_tournament_type') as TournamentType;
+      const savedType = getGlobalStorageItem('cm_tournament_type') as TournamentType;
       if (savedType === 'Apertura' || savedType === 'Clausura' || savedType === 'Anual') {
         setTournamentType(savedType);
       }
 
-      const savedYear = localStorage.getItem('cm_season_year');
+      const savedYear = getGlobalStorageItem('cm_season_year');
       if (savedYear) {
         const yr = parseInt(savedYear, 10);
         if (!isNaN(yr)) {
@@ -483,7 +484,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
 
     // Set the new game seed FIRST so all saveManager calls use the new unique seed
     const newSeedStr = newSeed.toString();
-    localStorage.setItem('cm_game_seed', newSeedStr);
+    setGlobalStorageItem('cm_game_seed', newSeedStr);
     setActiveGameSeed(newSeedStr);
     setGameSeed(newSeed);
 
@@ -528,9 +529,9 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     setLatestCompletedMatchState(undefined);
 
     try {
-      localStorage.setItem('cm_saved_club', clubToUse.id);
-      localStorage.setItem('cm_season_year', '2026');
-      localStorage.setItem('cm_tournament_type', initialType);
+      setGlobalStorageItem('cm_saved_club', clubToUse.id);
+      setGlobalStorageItem('cm_season_year', '2026');
+      setGlobalStorageItem('cm_tournament_type', initialType);
 
       initializeClubTreasury(clubToUse.id, baseTreasury, true);
       setItemForCurrentSave('game_round', '1');
@@ -542,6 +543,9 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     }
     setHasSavedGame(true);
     setCurrentView('game-hub');
+    void flushStorageNow().catch(err => {
+      console.error('[NavigationContext] Flush tras startNewGame falló:', err);
+    });
   };
 
   const resetAllToCleanGame = () => {
@@ -556,7 +560,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     const newSeed = Date.now();
     const newSeedStr = newSeed.toString();
     // Update active game seed BEFORE writing any clean state (treasury, stats, cups)
-    localStorage.setItem('cm_game_seed', newSeedStr);
+    setGlobalStorageItem('cm_game_seed', newSeedStr);
     setActiveGameSeed(newSeedStr);
     setGameSeed(newSeed);
 
@@ -580,6 +584,9 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     setLatestProgressionReport(null);
     setLatestCompletedMatchState(undefined);
     setCurrentView('start-menu');
+    void flushStorageNow().catch(err => {
+      console.error('[NavigationContext] Flush tras resetAllToCleanGame falló:', err);
+    });
   };
 
   const continueGame = () => {
@@ -627,6 +634,9 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
 
     setGameRound(result.nextRound);
     setGameDate(result.nextGameDate);
+    void flushStorageNow().catch(err => {
+      console.error('[NavigationContext] Flush tras advanceRound falló:', err);
+    });
   };
 
   const advanceToNextSeason = (
@@ -663,6 +673,9 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     setRecordedResults(result.updatedRecordedResults);
     setFinancialLogs(result.updatedFinancialLogs);
     setTreasuryBalanceUSD(result.updatedTreasuryUSD);
+    void flushStorageNow().catch(err => {
+      console.error('[NavigationContext] Flush tras advanceToNextSeason falló:', err);
+    });
   };
 
   const dynamicGridMenuItems = React.useMemo(() => {

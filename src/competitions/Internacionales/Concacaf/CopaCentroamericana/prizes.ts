@@ -7,7 +7,7 @@ import { DynamicCupTournamentState, CupPrizeEvent } from '../../../../types/cup'
 import { ALL_DATABASE_CLUBS } from '../../../../data/clubs';
 import { isSameTeam } from '../../../../utils/teamNameUtils';
 import { COPA_CENTROAMERICANA_CONFIG } from './config';
-import { getItemForCurrentSave, setItemForCurrentSave } from '../../../../utils/saveManager';
+import { getItemForCurrentSave, setItemForCurrentSave, getGlobalStorageItem } from '../../../../utils/saveManager';
 import { creditClubTreasury } from '../../../../services/treasuryService';
 
 /**
@@ -20,7 +20,7 @@ export function checkAndAwardCopaCentroamericanaPrizes(
 ): CupPrizeEvent[] {
   if (state.id !== COPA_CENTROAMERICANA_CONFIG.id) return [];
 
-  const savedClubStorage = typeof localStorage !== 'undefined' ? localStorage.getItem('cm_saved_club') : null;
+  const savedClubStorage = getGlobalStorageItem('cm_saved_club');
   const userClubId =
     targetUserClubId ||
     savedClubStorage ||
