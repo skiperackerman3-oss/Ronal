@@ -248,6 +248,8 @@ export const StadiumManagementView: React.FC<StadiumManagementViewProps> = ({
           <div className="rounded-2xl border border-stone-800 bg-gradient-to-b from-[#181826] to-[#0f0f18] overflow-hidden shadow-2xl">
             <div className="relative aspect-video w-full max-h-[340px] overflow-hidden bg-stone-950">
               <img
+                loading="lazy"
+                decoding="async"
                 src={currentLvlConfig.image}
                 alt={currentLvlConfig.name}
                 className="w-full h-full object-cover transition-transform duration-700 hover:scale-105"
@@ -357,6 +359,8 @@ export const StadiumManagementView: React.FC<StadiumManagementViewProps> = ({
                       {/* Image Preview */}
                       <div className="relative aspect-video w-full overflow-hidden bg-stone-950">
                         <img
+                          loading="lazy"
+                          decoding="async"
                           src={lvl.image}
                           alt={lvl.name}
                           className="w-full h-full object-cover transition-transform duration-500 hover:scale-105"

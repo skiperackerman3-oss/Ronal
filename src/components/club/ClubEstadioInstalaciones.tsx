@@ -291,6 +291,8 @@ export const ClubEstadioInstalaciones: React.FC<ClubEstadioInstalacionesProps> =
                       {/* Image Preview */}
                       <div className="relative aspect-video w-full overflow-hidden bg-stone-950">
                         <img
+                          loading="lazy"
+                          decoding="async"
                           src={lvl.image}
                           alt={lvl.name}
                           className="w-full h-full object-cover transition-transform duration-500 hover:scale-105"
@@ -390,6 +392,8 @@ export const ClubEstadioInstalaciones: React.FC<ClubEstadioInstalacionesProps> =
                       {/* Image Preview */}
                       <div className="relative aspect-video w-full overflow-hidden bg-stone-950">
                         <img
+                          loading="lazy"
+                          decoding="async"
                           src={lvl.image}
                           alt={lvl.name}
                           className="w-full h-full object-cover transition-transform duration-500 hover:scale-105"

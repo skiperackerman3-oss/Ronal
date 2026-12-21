@@ -745,6 +745,10 @@ export function getStaticClubRoster(club: ClubProfile): Player[] {
   return withStarters;
 }
 
+function cloneRosterFast(roster: Player[]): Player[] {
+  return roster.map(p => (p.agent ? { ...p, agent: { ...p.agent } } : { ...p }));
+}
+
 export function getCompleteClubRoster(club: ClubProfile): Player[] {
   if (!club || !club.id) return [];
 
@@ -764,7 +768,7 @@ export function getCompleteClubRoster(club: ClubProfile): Player[] {
       Array.isArray(cachedEntry.roster) &&
       cachedEntry.roster.length > 0
     ) {
-      return JSON.parse(JSON.stringify(cachedEntry.roster));
+      return cloneRosterFast(cachedEntry.roster);
     }
 
     // 2. Cache miss: check persistent storage for the current save
@@ -805,7 +809,7 @@ export function getCompleteClubRoster(club: ClubProfile): Player[] {
             ? autoAssignTacticalStarters(loadedRoster) 
             : loadedRoster;
           
-          const clonedLoaded = JSON.parse(JSON.stringify(finalLoaded));
+          const clonedLoaded = cloneRosterFast(finalLoaded);
           rosterMemoryCache[cacheKey] = {
             seed: verifiedSeed,
             clubId: club.id,

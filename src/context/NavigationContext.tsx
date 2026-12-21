@@ -228,8 +228,9 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
   const [latestProgressionReport, setLatestProgressionReport] = useState<ProgressionReport | null>(null);
   const [latestCompletedMatchState, setLatestCompletedMatchState] = useState<MatchState | undefined>(undefined);
   const [showFinancialSummaryModal, setShowFinancialSummaryModal] = useState<boolean>(false);
+  const gameDateRef = React.useRef<string>('');
 
-  const updateClubBudgetState = (newTreasuryUSD: number) => {
+  const updateClubBudgetState = React.useCallback((newTreasuryUSD: number) => {
     setTreasuryBalanceUSD(newTreasuryUSD);
     const newFormatted = formatMoneyAmount(newTreasuryUSD, selectedClub.leagueId);
     setSelectedClub(prev => ({
@@ -237,15 +238,15 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
       budgetFormatted: newFormatted
     }));
     setAllClubsState(prev => prev.map(c => c.id === selectedClub.id ? { ...c, budgetFormatted: newFormatted } : c));
-  };
+  }, [selectedClub.id, selectedClub.leagueId]);
 
-  const addToTreasury = (amountUSD: number, description: string) => {
+  const addToTreasury = React.useCallback((amountUSD: number, description: string) => {
     const result = creditClubTreasury({
       clubId: selectedClub.id,
       amountUSD,
       description,
       round: gameRound,
-      date: gameDate,
+      date: gameDateRef.current,
       applyAntiInflationTax: true,
       leagueId: selectedClub.leagueId
     });
@@ -256,7 +257,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
       return true;
     }
     return false;
-  };
+  }, [selectedClub.id, selectedClub.leagueId, gameRound, updateClubBudgetState]);
 
   // Sync treasury balance and logs when active club changes
   useEffect(() => {
@@ -293,21 +294,21 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     }
   }, [selectedClub.id, gameSeed]);
 
-  const runPrizeValidationRoutine = (): PrizeValidationReport => {
+  const runPrizeValidationRoutine = React.useCallback((): PrizeValidationReport => {
     const report = validateAndSyncAllCompetitionPrizes();
     setTreasuryBalanceUSD(getClubTreasury(selectedClub.id));
     setFinancialLogs(getClubFinancialLogs(selectedClub.id));
     return report;
-  };
+  }, [selectedClub.id]);
 
-  const deductFromTreasury = (amountUSD: number, description: string): boolean => {
+  const deductFromTreasury = React.useCallback((amountUSD: number, description: string): boolean => {
     if (amountUSD < 0) {
       const result = creditClubTreasury({
         clubId: selectedClub.id,
         amountUSD: Math.abs(amountUSD),
         description,
         round: gameRound,
-        date: gameDate,
+        date: gameDateRef.current,
         applyAntiInflationTax: true,
         leagueId: selectedClub.leagueId
       });
@@ -324,7 +325,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
       amountUSD,
       description,
       round: gameRound,
-      date: gameDate
+      date: gameDateRef.current
     });
 
     if (result.success) {
@@ -333,17 +334,17 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
       return true;
     }
     return false;
-  };
+  }, [selectedClub.id, selectedClub.leagueId, gameRound, updateClubBudgetState]);
 
-  const refreshClubState = () => {
+  const refreshClubState = React.useCallback(() => {
     setSelectedClub(prev => ({ ...prev }));
-  };
+  }, []);
 
-  const closeFinancialSummaryModal = () => {
+  const closeFinancialSummaryModal = React.useCallback(() => {
     setShowFinancialSummaryModal(false);
-  };
+  }, []);
 
-  const recordMatchResult = (matchId: string, homeScore: number, awayScore: number, matchState?: MatchState) => {
+  const recordMatchResult = React.useCallback((matchId: string, homeScore: number, awayScore: number, matchState?: MatchState) => {
     const freshRecorded = recordSingleMatchResult(matchId, homeScore, awayScore, matchState, selectedClub, gameSeed);
     setRecordedResults(freshRecorded);
     setTreasuryBalanceUSD(getClubTreasury(selectedClub.id));
@@ -351,7 +352,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     if (matchState) {
       setLatestCompletedMatchState(matchState);
     }
-  };
+  }, [selectedClub, gameSeed]);
 
   const getTournamentTitle = React.useCallback((leagueId?: string): string => {
     const targetLeagueId = leagueId || selectedClub.leagueId;
@@ -380,7 +381,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     return `Temporada ${seasonYear + 1}`;
   }, [selectedClub.leagueId, tournamentType, seasonYear]);
 
-  const formatDateForRound = (round: number, year: number = seasonYear, tType: TournamentType = tournamentType): string => {
+  const formatDateForRound = React.useCallback((round: number, year: number = seasonYear, tType: TournamentType = tournamentType): string => {
     let startMonth = 6; // Julio for Apertura / Anual
     let startDay = 10;
     let yearOffset = 0;
@@ -399,9 +400,10 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     const month = months[baseDate.getMonth()];
     const y = baseDate.getFullYear();
     return `${day} ${month} ${y}`;
-  };
+  }, [seasonYear, tournamentType]);
 
   const [gameDate, setGameDate] = useState<string>(formatDateForRound(1, 2026, 'Apertura'));
+  gameDateRef.current = gameDate;
 
   // Load saved preference & history
   useEffect(() => {
@@ -475,7 +477,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     setCurrentView('game-hub');
   }, []);
 
-  const startNewGame = (club?: ClubProfile) => {
+  const startNewGame = React.useCallback((club?: ClubProfile) => {
     const targetClubId = (club && club.id) || selectedClub.id;
     // Always clone directly from the pristine ALL_DATABASE_CLUBS
     const cleanSourceClub = ALL_DATABASE_CLUBS.find(c => c.id === targetClubId) || ALL_DATABASE_CLUBS[0];
@@ -546,9 +548,9 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     void flushStorageNow().catch(err => {
       console.error('[NavigationContext] Flush tras startNewGame falló:', err);
     });
-  };
+  }, [selectedClub.id, formatDateForRound]);
 
-  const resetAllToCleanGame = () => {
+  const resetAllToCleanGame = React.useCallback(() => {
     wipeAllGameSaves();
     clearStorageCache();
     clearScheduleCache();
@@ -587,13 +589,13 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     void flushStorageNow().catch(err => {
       console.error('[NavigationContext] Flush tras resetAllToCleanGame falló:', err);
     });
-  };
+  }, [formatDateForRound]);
 
-  const continueGame = () => {
+  const continueGame = React.useCallback(() => {
     setCurrentView('game-hub');
-  };
+  }, []);
 
-  const advanceRound = (
+  const advanceRound = React.useCallback((
     maxRoundsLimit?: number,
     nextMatch?: ScheduledMatch,
     matchResult?: RecordedMatchResult,
@@ -637,9 +639,9 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     void flushStorageNow().catch(err => {
       console.error('[NavigationContext] Flush tras advanceRound falló:', err);
     });
-  };
+  }, [selectedClub, gameRound, seasonYear, tournamentType, gameSeed, gameDate, treasuryBalanceUSD, recordedResults, latestCompletedMatchState, refreshClubState]);
 
-  const advanceToNextSeason = (
+  const advanceToNextSeason = React.useCallback((
     champion?: ClubProfile,
     runnerUp?: ClubProfile | null,
     leagueId?: string,
@@ -676,7 +678,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode }> = ({ children
     void flushStorageNow().catch(err => {
       console.error('[NavigationContext] Flush tras advanceToNextSeason falló:', err);
     });
-  };
+  }, [selectedClub, allClubsState, seasonYear, tournamentType, gameSeed, gameDate, gameRound, recordedResults, seasonHistory]);
 
   const dynamicGridMenuItems = React.useMemo(() => {
     const leagueId = selectedClub.leagueId;

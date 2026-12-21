@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo , Suspense, lazy } from 'react';
 import {
   Trophy,
   Award,
@@ -32,7 +32,7 @@ import {
   CupPrizeEvent
 } from '../utils/cupTournamentEngine';
 import { validateAndSyncAllCompetitionPrizes } from '../services/prizeValidationEngine';
-import { LiveMatchModal } from './match/LiveMatchModal';
+const LiveMatchModal = lazy(() => import('./match/LiveMatchModal').then(m => ({ default: m.LiveMatchModal })));
 import { ALL_DATABASE_CLUBS } from '../data/clubs';
 
 interface TournamentDetailModalProps {
@@ -219,7 +219,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
     <>
       <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200">
         <div
-          className="relative w-full max-w-5xl rounded-3xl border border-stone-800 bg-[#12121a] shadow-2xl shadow-black/90 overflow-hidden my-auto max-h-[92vh] flex flex-col"
+          className="relative w-full max-w-5xl rounded-3xl border border-stone-800 bg-[#12121a] shadow-2xl shadow-black/90 overflow-hidden my-auto max-h-[92dvh] flex flex-col"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Glow ambient background */}
@@ -1319,12 +1319,12 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
 
       {/* Live Match Simulation Modal */}
       {showLiveMatch && liveMatchToPlay && (
-        <LiveMatchModal
+        <Suspense fallback={null}><LiveMatchModal
           match={liveMatchToPlay}
           userClub={selectedClub}
           onClose={() => setShowLiveMatch(false)}
           onMatchComplete={handleLiveMatchComplete}
-        />
+        /></Suspense>
       )}
     </>
   );

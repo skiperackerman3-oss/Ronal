@@ -44,7 +44,7 @@ import {
   executeCanonicalCpuLeagueMatch,
   isRegularSeasonLeagueMatch
 } from '../utils/canonicalMatchOrchestrator';
-import { recordMatchStats } from '../utils/playerStats';
+import { recordMatchStats, beginPlayerStatsBatch, endPlayerStatsBatch } from '../utils/playerStats';
 import {
   calculateRoundFinances,
   RoundFinancialSummary,
@@ -197,6 +197,15 @@ export function recordSingleMatchResult(
 }
 
 export function processMatchRound(input: ProcessMatchRoundInput): ProcessMatchRoundOutput {
+  beginPlayerStatsBatch();
+  try {
+    return processMatchRoundInternal(input);
+  } finally {
+    endPlayerStatsBatch();
+  }
+}
+
+function processMatchRoundInternal(input: ProcessMatchRoundInput): ProcessMatchRoundOutput {
   const {
     selectedClub,
     gameRound,

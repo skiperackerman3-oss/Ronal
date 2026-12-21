@@ -1,7 +1,29 @@
 import React, { StrictMode, Component, ErrorInfo, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
+import { Capacitor } from '@capacitor/core';
 import { setupAndroidBackButton } from './native/setupAndroidBackButton';
+
+function applyPlatformClasses(): void {
+  if (typeof document === 'undefined') return;
+  let isAndroid = false;
+  try {
+    isAndroid = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  } catch {
+    isAndroid = false;
+  }
+  if (!isAndroid && typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('platform') === 'android' || (window as any).__CM_FORCE_ANDROID_PLATFORM__) {
+      isAndroid = true;
+    }
+  }
+  if (isAndroid) {
+    document.documentElement.classList.add('platform-android');
+  }
+}
+
+applyPlatformClasses();
 import { bootstrapStorage } from './platform/bootstrapStorage';
 import { BootSplash } from './components/common/BootSplash';
 import { StorageErrorBanner } from './components/common/StorageErrorBanner';

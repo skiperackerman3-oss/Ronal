@@ -30,7 +30,9 @@ const suites = [
   'src/utils/__tests__/saveManagerIsolation.test.ts',
   'src/utils/__tests__/liguillaFinalAndSeasonTransition.test.ts',
   // Fase 3 — StorageAdapter
-  'src/utils/__tests__/storageAdapterFase3.test.ts'
+  'src/utils/__tests__/storageAdapterFase3.test.ts',
+  // Fase 4B — PlayerStats cache/batching & fast roster clone
+  'src/utils/__tests__/playerStatsBatchingFase4B.test.ts'
 ];
 
 const tsxBin = path.join(rootDir, 'node_modules', '.bin', process.platform === 'win32' ? 'tsx.cmd' : 'tsx');

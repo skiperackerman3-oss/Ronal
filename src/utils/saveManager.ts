@@ -8,6 +8,42 @@ import { isStorageAvailable } from '../platform/storageAdapter';
 import { flushStorageNow, getStorageAdapter } from '../platform/storageFactory';
 
 let inMemoryActiveSeed: string | null = null;
+const beforeSeedChangeHooks = new Set<() => void>();
+const beforeWipeHooks = new Set<(seed: string | null) => void>();
+
+export function registerBeforeSeedChangeHook(hook: () => void): () => void {
+  beforeSeedChangeHooks.add(hook);
+  return () => {
+    beforeSeedChangeHooks.delete(hook);
+  };
+}
+
+export function registerBeforeWipeHook(hook: (seed: string | null) => void): () => void {
+  beforeWipeHooks.add(hook);
+  return () => {
+    beforeWipeHooks.delete(hook);
+  };
+}
+
+function runBeforeSeedChangeHooks(): void {
+  for (const hook of beforeSeedChangeHooks) {
+    try {
+      hook();
+    } catch (err) {
+      console.error('[saveManager] beforeSeedChangeHook falló:', err);
+    }
+  }
+}
+
+function runBeforeWipeHooks(seed: string | null): void {
+  for (const hook of beforeWipeHooks) {
+    try {
+      hook(seed);
+    } catch (err) {
+      console.error('[saveManager] beforeWipeHook falló:', err);
+    }
+  }
+}
 
 function hasPersistentStorage(): boolean {
   try {
@@ -25,7 +61,11 @@ function requestCriticalFlush(): void {
 }
 
 export function setActiveGameSeed(seed: string | null): void {
-  inMemoryActiveSeed = seed && seed.trim().length > 0 ? seed.trim() : null;
+  const nextSeed = seed && seed.trim().length > 0 ? seed.trim() : null;
+  if (nextSeed !== inMemoryActiveSeed) {
+    runBeforeSeedChangeHooks();
+  }
+  inMemoryActiveSeed = nextSeed;
   clearStorageCache();
 }
 
@@ -180,6 +220,25 @@ export function purgeObsoleteStorageKeys(): void {
   }
 }
 
+export function setItemForSave(seed: string, baseKey: string, value: string): void {
+  const normalizedSeed = (seed || '').trim();
+  if (!normalizedSeed || normalizedSeed === 'default_save') {
+    return;
+  }
+  const key = `cm_${normalizedSeed}_${baseKey}`;
+  if (!hasPersistentStorage()) {
+    storageCache.set(key, value);
+    return;
+  }
+  try {
+    getStorageAdapter().setItem(key, value);
+    storageCache.set(key, value);
+  } catch (err) {
+    console.error(`[saveManager] Failed to persist "${key}":`, err);
+    throw err;
+  }
+}
+
 export function setItemForCurrentSave(baseKey: string, value: string): void {
   const seed = getActiveGameSeed();
   if (!seed || seed === 'default_save') {
@@ -244,6 +303,8 @@ export function wipeGameSave(seed: string): void {
   const normalizedSeed = (seed || '').trim();
   if (!normalizedSeed) return;
 
+  runBeforeWipeHooks(normalizedSeed);
+
   const prefix = `cm_${normalizedSeed}_`;
   for (const key of Array.from(storageCache.keys())) {
     if (key.startsWith(prefix)) {
@@ -273,6 +334,7 @@ export function wipeGameSave(seed: string): void {
 }
 
 export function wipeAllGameSaves(): void {
+  runBeforeWipeHooks(null);
   inMemoryActiveSeed = null;
   storageCache.clear();
 

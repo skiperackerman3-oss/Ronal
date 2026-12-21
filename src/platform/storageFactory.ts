@@ -3,6 +3,14 @@ import type { StorageAdapter } from './storageAdapter';
 import { WebLocalStorageAdapter } from './webLocalStorageAdapter';
 
 let activeAdapter: StorageAdapter = new WebLocalStorageAdapter();
+const beforeFlushHooks = new Set<() => void>();
+
+export function registerBeforeFlushHook(hook: () => void): () => void {
+  beforeFlushHooks.add(hook);
+  return () => {
+    beforeFlushHooks.delete(hook);
+  };
+}
 
 export function isAndroidNativePlatform(): boolean {
   try {
@@ -34,6 +42,13 @@ export function resetStorageAdapterForTests(): void {
 }
 
 export async function flushStorageNow(): Promise<void> {
+  for (const hook of beforeFlushHooks) {
+    try {
+      hook();
+    } catch (err) {
+      console.error('[storageFactory] beforeFlushHook falló:', err);
+    }
+  }
   try {
     await getStorageAdapter().flush();
   } catch (err) {

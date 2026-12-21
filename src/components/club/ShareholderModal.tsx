@@ -47,10 +47,10 @@ export const ShareholderModal: React.FC<ShareholderModalProps> = ({ club, onClos
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm animate-fadeIn">
-      <div className="w-full max-w-lg rounded-2xl border border-stone-800 bg-[#161624] p-6 text-white shadow-2xl space-y-5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe animate-fadeIn">
+      <div className="w-full max-w-lg rounded-2xl border border-stone-800 bg-[#161624] p-5 sm:p-6 text-white shadow-2xl modal-panel-safe">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-stone-800 pb-3">
+        <div className="flex items-center justify-between border-b border-stone-800 pb-3 shrink-0">
           <div className="flex items-center gap-2">
             <PieChart className="h-5 w-5 text-emerald-400" />
             <h2 className="text-lg font-black text-white">Comprar / Vender Acciones</h2>
@@ -63,6 +63,7 @@ export const ShareholderModal: React.FC<ShareholderModalProps> = ({ club, onClos
           </button>
         </div>
 
+        <div className="modal-body-scroll space-y-5 pt-4">
         {/* Club Info & Valuation */}
         <div className="rounded-xl bg-[#1d1d2e] p-4 border border-stone-800/80 space-y-3">
           <div className="flex justify-between items-center">
@@ -106,8 +107,10 @@ export const ShareholderModal: React.FC<ShareholderModalProps> = ({ club, onClos
           </span>
         </div>
 
+        </div>
+
         {/* Action Buttons */}
-        <div className="space-y-2.5">
+        <div className="modal-footer-safe space-y-2.5 pt-4 border-t border-stone-800">
           <div className="text-xs font-bold text-stone-400 uppercase tracking-wider">Comprar Paquetes</div>
           <div className="grid grid-cols-3 gap-2">
             <button

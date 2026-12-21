@@ -36,14 +36,12 @@ export const LiveMatchModal: React.FC<LiveMatchModalProps> = ({
   const isUserAway = match.awayTeam.id === userClub.id;
   const userTeamSide = isUserHome ? 'home' : isUserAway ? 'away' : 'home';
 
-  // Load team rosters
-  const homeRoster = getCompleteClubRoster(match.homeTeam);
-  const awayRoster = getCompleteClubRoster(match.awayTeam);
-
-  // Initialize Match State
-  const [matchState, setMatchState] = useState<MatchState>(() => 
-    createInitialMatchState(match, homeRoster, awayRoster, userClub.id)
-  );
+  // Initialize Match State (load rosters once inside lazy initializer, not every minute tick)
+  const [matchState, setMatchState] = useState<MatchState>(() => {
+    const homeRoster = getCompleteClubRoster(match.homeTeam);
+    const awayRoster = getCompleteClubRoster(match.awayTeam);
+    return createInitialMatchState(match, homeRoster, awayRoster, userClub.id);
+  });
 
   const [activeTab, setActiveTab] = useState<'cronica' | 'gestion' | 'estadisticas'>('cronica');
 
@@ -139,7 +137,7 @@ export const LiveMatchModal: React.FC<LiveMatchModalProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-2 sm:p-4 backdrop-blur-md animate-fade-in overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-2 sm:p-4  animate-fade-in overflow-y-auto">
       <div className="relative w-full max-w-4xl rounded-2xl border border-stone-800 bg-[#12121c] shadow-2xl overflow-hidden flex flex-col my-auto max-h-[92vh]">
         
         {/* Top Header & Scoreboard Banner */}

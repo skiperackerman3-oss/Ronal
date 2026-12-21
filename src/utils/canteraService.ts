@@ -3,6 +3,7 @@ import { getItemForCurrentSave, setItemForCurrentSave } from './saveManager';
 import { FIRST_NAMES, LAST_NAMES, NATIONALITY_FLAG_MAP, getCompleteClubRoster, saveClubRoster, calculatePlayerFinance } from './players';
 import { recordPlayerClubTransfer } from './playerCareerEngine';
 import { getClubFacilityData } from './clubService';
+import { invalidateTransferMarketCache } from './transferMarketCache';
 
 export type YouthFocus = 'balanced' | 'physical' | 'technique' | 'tactical' | 'shooting';
 
@@ -226,6 +227,7 @@ export function promoteYouthProspect(club: ClubProfile, prospectId: string): { s
   // Add to roster
   const updatedRoster = [...currentRoster, newPlayer];
   saveClubRoster(club.id, updatedRoster);
+  invalidateTransferMarketCache();
 
   // Register career period
   recordPlayerClubTransfer({
