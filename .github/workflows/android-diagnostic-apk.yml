@@ -33,6 +33,9 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # v3 defaults to the removed `tools` package; skip it and install SDK 36 below.
+          packages: ''
 
       - name: Install Android SDK packages
         run: |
