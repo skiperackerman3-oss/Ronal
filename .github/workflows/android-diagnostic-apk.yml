@@ -4,10 +4,10 @@ on:
   pull_request:
     branches:
       - main
-      - cursor/fase-3-storage-adapter-0bc5
   push:
     branches:
-      - cursor/fase-4b-android-modals-perf
+      - cursor/fase-2-capacitor-android-apk-348d
+      - cursor/fase-4b-android-modals-perf-71d6
   workflow_dispatch:
 
 jobs:
