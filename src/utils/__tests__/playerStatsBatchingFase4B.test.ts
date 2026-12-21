@@ -7,10 +7,12 @@ import {
   saveCompetitionStatsBucket,
   recordMatchStats,
   resetStoredPlayerStats,
+  clearPendingPlayerStatsForSeed,
   STATS_KEYS,
 } from '../playerStats';
 import {
   setActiveGameSeed,
+  wipeGameSave,
   wipeAllGameSaves,
   clearStorageCache,
   getItemForCurrentSave,
@@ -184,6 +186,41 @@ async function run() {
   assert(r2[0].name === origName, 'Fast roster clone isolates Player primitive fields');
   assert(r2[0].agent?.name === origAgentName, 'Fast roster clone isolates nested PlayerAgent object');
   assert(r2.length === r1.length - 1, 'Fast roster clone isolates array mutations');
+
+  // 6. Seed switch flushes the previous seed's pending batch
+  mockLS.clear();
+  wipeAllGameSaves();
+  clearStorageCache();
+  clearPlayerStatsMemoryCache();
+  setActiveGameSeed('5001');
+  resetStoredPlayerStats();
+  beginPlayerStatsBatch();
+  const pendingLiga = getCompetitionStatsBucket('LIGA');
+  pendingLiga.processedMatchIds.push('seed_switch_pending_match');
+  saveCompetitionStatsBucket('LIGA', pendingLiga);
+  setActiveGameSeed('5002');
+  setActiveGameSeed('5001');
+  const switchedRaw = getItemForCurrentSave(STATS_KEYS.LIGA);
+  assert(!!switchedRaw && switchedRaw.includes('seed_switch_pending_match'), 'Switching seeds flushes the previous seed pending stats batch');
+  endPlayerStatsBatch();
+
+  // 7. wipeGameSave drops pending in-memory batches so flush cannot resurrect them
+  mockLS.clear();
+  wipeAllGameSaves();
+  clearStorageCache();
+  clearPlayerStatsMemoryCache();
+  setActiveGameSeed('6001');
+  resetStoredPlayerStats();
+  beginPlayerStatsBatch();
+  const wipeBucket = getCompetitionStatsBucket('LIGA');
+  wipeBucket.processedMatchIds.push('wipe_pending_match');
+  saveCompetitionStatsBucket('LIGA', wipeBucket);
+  wipeGameSave('6001');
+  await flushStorageNow();
+  endPlayerStatsBatch();
+  const wipedRaw = getItemForCurrentSave(STATS_KEYS.LIGA);
+  assert(!wipedRaw || !wipedRaw.includes('wipe_pending_match'), 'wipeGameSave drops pending stats so pre-flush cannot resurrect wiped data');
+  clearPendingPlayerStatsForSeed('6001');
 
   console.log(`\nResultado Fase 4B test: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exit(1);

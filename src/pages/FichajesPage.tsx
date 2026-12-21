@@ -27,13 +27,13 @@ import {
 import { useNavigation } from '../context/NavigationContext';
 import { ClubClickable } from '../components/common/ClubClickable';
 const PlayerProfileModal = lazy(() => import('../components/common/PlayerProfileModal').then(m => ({ default: m.PlayerProfileModal })));
+import { getTransferMarketCacheRevision, invalidateTransferMarketCache } from '../utils/transferMarketCache';
 
 let cachedMarketPoolKey = '';
 let cachedMarketPoolData: MarketPlayer[] | null = null;
-let marketPoolRevision = 0;
 
 export function invalidateTransferMarketPoolCache(): void {
-  marketPoolRevision += 1;
+  invalidateTransferMarketCache();
   cachedMarketPoolKey = '';
   cachedMarketPoolData = null;
 }
@@ -146,7 +146,7 @@ export const FichajesPage: React.FC = () => {
 
   // Load and auto-calculate Transfermarkt prices with (seed, round, club, revision) memoization
   useEffect(() => {
-    const cacheKey = `${gameSeed}_${gameRound}_${selectedClub.id}_${marketPoolRevision}`;
+    const cacheKey = `${gameSeed}_${gameRound}_${selectedClub.id}_${getTransferMarketCacheRevision()}`;
     if (cachedMarketPoolData && cachedMarketPoolKey === cacheKey) {
       setMarketPlayers(cachedMarketPoolData);
       setIsLoading(false);
@@ -384,7 +384,9 @@ export const FichajesPage: React.FC = () => {
       }
 
       // 4. Update local market pool state and invalidate cache so they disappear
-      invalidateTransferMarketPoolCache();
+      invalidateTransferMarketCache();
+      cachedMarketPoolKey = '';
+      cachedMarketPoolData = null;
       setMarketPlayers(prev => prev.filter(p => p.id !== negotiationPlayer.id));
     }
 

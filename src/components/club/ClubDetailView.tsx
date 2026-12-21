@@ -3,6 +3,7 @@ import { ClubProfile, Player } from '../../types';
 const PlayerProfileModal = lazy(() => import('../common/PlayerProfileModal').then(m => ({ default: m.PlayerProfileModal })));
 import { useNavigation } from '../../context/NavigationContext';
 import { calculatePlayerMarketValue, evaluateTransferOffer, MarketPlayer, getOrCreateFreeAgentsPool, saveFreeAgentsPool } from '../../services/transferMarketLogic';
+import { invalidateTransferMarketCache } from '../../utils/transferMarketCache';
 import { ALL_CLUBS } from '../../data/clubs';
 import { 
   Users, 
@@ -230,6 +231,7 @@ export const ClubDetailView: React.FC<ClubDetailViewProps> = ({
         // 2. Add to user club roster and save
         const updatedMyRoster = [...myRoster, newPlayerObj];
         saveClubRoster(selectedClub.id, updatedMyRoster);
+        invalidateTransferMarketCache();
         setSelectedClub({
           ...selectedClub,
           players: updatedMyRoster

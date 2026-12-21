@@ -128,10 +128,10 @@ export const ContractRenewalModal: React.FC<ContractRenewalModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center px-3 sm:px-4 modal-backdrop-safe overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-700/80 rounded-2xl max-w-lg w-full modal-panel-safe overflow-y-auto shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+      <div className="bg-slate-900 border border-slate-700/80 rounded-2xl max-w-lg w-full modal-panel-safe shadow-2xl animate-in fade-in zoom-in-95 duration-200">
         
         {/* Header */}
-        <div className="bg-gradient-to-r from-emerald-900/40 via-slate-900 to-cyan-900/40 border-b border-slate-800 p-4 flex items-center justify-between">
+        <div className="bg-gradient-to-r from-emerald-900/40 via-slate-900 to-cyan-900/40 border-b border-slate-800 p-4 flex items-center justify-between shrink-0">
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
               <FileText className="w-5 h-5" />
@@ -153,6 +153,8 @@ export const ContractRenewalModal: React.FC<ContractRenewalModalProps> = ({
           </button>
         </div>
 
+        <form onSubmit={handleOfferSubmit} className="flex flex-col flex-1 min-h-0">
+        <div className="modal-body-scroll">
         {/* Player & Agent Banner */}
         <div className="p-4 bg-slate-800/40 border-b border-slate-800 space-y-3">
           <div className="flex items-center justify-between">
@@ -209,7 +211,7 @@ export const ContractRenewalModal: React.FC<ContractRenewalModalProps> = ({
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleOfferSubmit} className="p-4 space-y-4">
+        <div className="p-4 space-y-4">
           
           {/* Status Message */}
           {feedback && (
@@ -433,8 +435,11 @@ export const ContractRenewalModal: React.FC<ContractRenewalModalProps> = ({
             )}
           </div>
 
+        </div>
+        </div>
+
           {/* Submit Action */}
-          <div className="pt-2 flex gap-2">
+          <div className="modal-footer-safe p-4 pt-3 border-t border-slate-800 flex gap-2 bg-slate-900">
             <button
               type="button"
               onClick={onClose}

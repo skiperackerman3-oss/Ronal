@@ -15,23 +15,29 @@
   padding-bottom: var(--safe-area-bottom);
 }
 
-.modal-backdrop-safe {
-  padding-top: max(1rem, var(--safe-area-top));
-  padding-bottom: max(1rem, calc(var(--safe-area-bottom) + 0.75rem));
-}
+@layer components {
+  .modal-backdrop-safe {
+    padding-top: max(1rem, var(--safe-area-top));
+    padding-bottom: max(1rem, calc(var(--safe-area-bottom) + 0.75rem));
+  }
 
-.modal-panel-safe {
-  max-height: calc(100dvh - var(--safe-area-top) - var(--safe-area-bottom) - 1.75rem);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
+  .modal-panel-safe {
+    max-height: calc(100dvh - var(--safe-area-top) - var(--safe-area-bottom) - 1.75rem);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
 
-.modal-body-scroll {
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  min-height: 0;
-  flex: 1 1 auto;
+  .modal-body-scroll {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    min-height: 0;
+    flex: 1 1 auto;
+  }
+
+  .modal-footer-safe {
+    flex-shrink: 0;
+  }
 }
 
 .fixed-bar-safe-bottom {

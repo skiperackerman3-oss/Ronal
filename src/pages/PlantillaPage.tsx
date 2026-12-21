@@ -39,6 +39,7 @@ import { getPlayerAgent } from '../utils/agents';
 import { ALL_CLUBS } from '../data/clubs';
 import { debitClubTreasury } from '../services/treasuryService';
 import { recordPlayerClubTransfer } from '../utils/playerCareerEngine';
+import { invalidateTransferMarketCache } from '../utils/transferMarketCache';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 
 export const PlantillaPage: React.FC = () => {
@@ -431,6 +432,7 @@ export const PlantillaPage: React.FC = () => {
     // 4. Remove player from user club roster and save
     const newFullRoster = combinedPlayers.filter(p => p.id !== playerToSell.id);
     saveClubRoster(selectedClub.id, newFullRoster);
+    invalidateTransferMarketCache();
     setSelectedClub(prev => ({
       ...prev,
       players: newFullRoster
@@ -501,6 +503,7 @@ export const PlantillaPage: React.FC = () => {
     const updatedPlayer = { ...playerToLoan, isLoanedOut: true, loanedTo: loanOffer.clubName };
     const newFullRoster = combinedPlayers.map(p => p.id === playerToLoan.id ? updatedPlayer : p);
     saveClubRoster(selectedClub.id, newFullRoster);
+    invalidateTransferMarketCache();
     
     setRosterOverrides(prev => ({
         ...prev,
@@ -1058,7 +1061,8 @@ export const PlantillaPage: React.FC = () => {
       {/* Sell Modal */}
       {playerToSell && sellOffer && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe animate-fade-in">
-          <div className="w-full max-w-sm rounded-2xl border border-rose-800 bg-[#14141d] p-5 sm:p-6 shadow-2xl modal-panel-safe overflow-y-auto space-y-4">
+          <div className="w-full max-w-sm rounded-2xl border border-rose-800 bg-[#14141d] p-5 sm:p-6 shadow-2xl modal-panel-safe">
+            <div className="modal-body-scroll space-y-4">
             <h3 className="text-lg font-black text-white">Oferta de Traspaso</h3>
             <p className="text-sm text-stone-300">
               El club <strong className="text-rose-400">{sellOffer.clubName}</strong> ha hecho una oferta por <strong>{playerToSell.name}</strong>.
@@ -1070,7 +1074,8 @@ export const PlantillaPage: React.FC = () => {
             <p className="text-xs text-stone-400 text-center">
               Si aceptas, el jugador abandonará tu club inmediatamente.
             </p>
-            <div className="grid grid-cols-2 gap-3 mt-2">
+            </div>
+            <div className="modal-footer-safe grid grid-cols-2 gap-3 mt-2">
               <button
                 onClick={() => setPlayerToSell(null)}
                 className="rounded-xl border border-stone-700 py-2 text-xs font-bold text-stone-300 hover:bg-stone-800 transition"

@@ -846,7 +846,7 @@ export const CalendarioPage: React.FC = () => {
       {/* Match Details Preview Modal */}
       {selectedMatch && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe animate-fade-in">
-          <div className="relative w-full max-w-md rounded-2xl border border-stone-800 bg-[#14141d] p-5 sm:p-6 shadow-2xl modal-panel-safe overflow-y-auto space-y-4">
+          <div className="relative w-full max-w-md rounded-2xl border border-stone-800 bg-[#14141d] p-5 sm:p-6 shadow-2xl modal-panel-safe">
             <button
               onClick={() => setSelectedMatch(null)}
               className="absolute right-4 top-4 rounded-xl bg-stone-800/80 p-1.5 text-stone-400 hover:text-white hover:bg-stone-700 transition-colors cursor-pointer"
@@ -854,6 +854,7 @@ export const CalendarioPage: React.FC = () => {
               <X className="h-4 w-4" />
             </button>
 
+            <div className="modal-body-scroll space-y-4">
             <div className="text-center space-y-1">
               <div className="flex items-center justify-center gap-1.5">
                 <span className="inline-block px-2.5 py-0.5 rounded-md bg-stone-800 text-stone-300 text-[10px] font-black uppercase">
@@ -986,8 +987,9 @@ export const CalendarioPage: React.FC = () => {
                 </span>
               </div>
             </div>
+            </div>
 
-            <div className="pt-2 border-t border-stone-800 space-y-2">
+            <div className="modal-footer-safe pt-2 border-t border-stone-800 space-y-2">
               {selectedMatch.status === 'BLOCKED' && (
                 <>
                   {unblockFeedback && unblockFeedback.matchId === selectedMatch.id && (

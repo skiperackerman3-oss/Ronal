@@ -1,6 +1,6 @@
 import { Player, ClubProfile, MatchState } from '../types';
 import { registry } from './finance';
-import { getActiveGameSeed, getItemForCurrentSave, setItemForCurrentSave, removeItemForCurrentSave } from './saveManager';
+import { getActiveGameSeed, getItemForCurrentSave, setItemForCurrentSave, setItemForSave, removeItemForCurrentSave, registerBeforeSeedChangeHook, registerBeforeWipeHook } from './saveManager';
 import { registerBeforeFlushHook } from '../platform/storageFactory';
 
 export type CompetitionType = 'LIGA' | 'COPA_NACIONAL' | 'INTERNACIONAL';
@@ -81,6 +81,17 @@ export function clearPlayerStatsMemoryCache(): void {
   statsBatchDepth = 0;
 }
 
+export function clearPendingPlayerStatsForSeed(seed: string): void {
+  const normalizedSeed = (seed || '').trim();
+  if (!normalizedSeed) return;
+  (Object.keys(STATS_KEYS) as CompetitionType[]).forEach(compType => {
+    const entry = statsBucketCache[compType];
+    if (entry && entry.seed === normalizedSeed) {
+      delete statsBucketCache[compType];
+    }
+  });
+}
+
 export function beginPlayerStatsBatch(): void {
   statsBatchDepth += 1;
 }
@@ -91,7 +102,17 @@ export function flushPlayerStatsBatch(): void {
     const entry = statsBucketCache[compType];
     if (!entry || !entry.dirty) return;
     if (entry.seed !== activeSeed) {
-      delete statsBucketCache[compType];
+      try {
+        if (entry.bucket.processedMatchIds.length > 300) {
+          entry.bucket.processedMatchIds = entry.bucket.processedMatchIds.slice(-300);
+        }
+        const serialized = JSON.stringify(entry.bucket);
+        setItemForSave(entry.seed, STATS_KEYS[compType], serialized);
+        entry.raw = serialized;
+        entry.dirty = false;
+      } catch (err) {
+        console.error(`Error flushing stats bucket ${compType} for seed ${entry.seed}:`, err);
+      }
       return;
     }
     try {
@@ -118,6 +139,16 @@ export function endPlayerStatsBatch(): void {
 }
 
 registerBeforeFlushHook(flushPlayerStatsBatch);
+registerBeforeSeedChangeHook(() => {
+  flushPlayerStatsBatch();
+});
+registerBeforeWipeHook((seed) => {
+  if (!seed) {
+    clearPlayerStatsMemoryCache();
+    return;
+  }
+  clearPendingPlayerStatsForSeed(seed);
+});
 
 export function createEmptyCompetitionStats(): CompetitionStats {
   return {

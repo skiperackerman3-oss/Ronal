@@ -538,10 +538,10 @@ export const GameHub: React.FC = () => {
           >
             <div
               id="pending-match-blocker-card"
-              className="w-full max-w-md rounded-2xl border border-amber-500/50 bg-[#14141f] shadow-2xl p-5 modal-panel-safe overflow-y-auto space-y-4"
+              className="w-full max-w-md rounded-2xl border border-amber-500/50 bg-[#14141f] shadow-2xl p-5 modal-panel-safe"
             >
               {/* Blocker Header */}
-              <div className="flex items-center gap-3 border-b border-stone-800 pb-3.5">
+              <div className="flex items-center gap-3 border-b border-stone-800 pb-3.5 shrink-0">
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-400 shrink-0">
                   <AlertTriangle className="h-5 w-5" />
                 </div>
@@ -555,6 +555,7 @@ export const GameHub: React.FC = () => {
                 </div>
               </div>
 
+              <div className="modal-body-scroll space-y-4 pt-4">
               {/* Message */}
               <p className="text-xs text-stone-300 leading-relaxed">
                 Tienes un partido oficial de Liga pendiente de disputa que debes resolver antes de avanzar la semana en el calendario.
@@ -598,9 +599,10 @@ export const GameHub: React.FC = () => {
                   </div>
                 </div>
               </div>
+              </div>
 
               {/* Resolution Options */}
-              <div className="space-y-2 pt-1">
+              <div className="modal-footer-safe space-y-2 pt-3">
                 {targetMatch.status === 'BLOCKED' ? (
                   <div className="space-y-2">
                     <div className="w-full p-2.5 rounded-xl bg-red-950/70 border border-red-700/80 text-center text-xs text-red-300 font-bold">
@@ -852,8 +854,8 @@ export const GameHub: React.FC = () => {
       {/* Match Detail Modal (Ficha del Partido) */}
       {selectedMatchDetails && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe">
-          <div className="w-full max-w-md rounded-2xl border border-stone-800 bg-[#12121a] p-5 modal-panel-safe overflow-y-auto space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-stone-800 pb-3">
+          <div className="w-full max-w-md rounded-2xl border border-stone-800 bg-[#12121a] p-5 modal-panel-safe shadow-2xl">
+            <div className="flex items-center justify-between border-b border-stone-800 pb-3 shrink-0">
               <div className="flex items-center gap-2">
                 <Calendar className="h-4 w-4 text-red-500" />
                 <span className="text-xs font-bold uppercase text-white">Ficha del Partido</span>
@@ -866,6 +868,7 @@ export const GameHub: React.FC = () => {
               </button>
             </div>
 
+            <div className="modal-body-scroll space-y-4 pt-4">
             {/* Match Header */}
             <div className="text-center space-y-1">
               <span className="inline-block px-2.5 py-0.5 rounded-md bg-red-950 text-red-400 text-[10px] font-black uppercase">
@@ -988,8 +991,9 @@ export const GameHub: React.FC = () => {
                 </span>
               </div>
             </div>
+            </div>
 
-            <div className="pt-2 border-t border-stone-800 flex flex-col gap-2">
+            <div className="modal-footer-safe pt-2 border-t border-stone-800 flex flex-col gap-2">
               {(selectedMatchDetails.week ?? selectedMatchDetails.round) === gameRound && selectedMatchDetails.status !== 'FINISHED' && !recordedResults[selectedMatchDetails.id] && (
                 <div className="flex items-center gap-2">
                   <button
