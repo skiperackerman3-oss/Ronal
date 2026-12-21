@@ -2,6 +2,9 @@ import React, { StrictMode, Component, ErrorInfo, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { setupAndroidBackButton } from './native/setupAndroidBackButton';
+
+setupAndroidBackButton();
 
 class ErrorBoundary extends React.Component<{children: ReactNode}, {hasError: boolean, error: Error | null}> {
   state: {hasError: boolean, error: Error | null};

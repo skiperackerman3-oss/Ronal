@@ -1,3 +1,18 @@
 node_modules
 dist
 .cache
+
+# Capacitor / Android build artifacts (never commit binaries or machine-local SDK paths)
+android/.gradle/
+android/app/build/
+android/build/
+android/captures/
+android/local.properties
+android/.idea/
+android/*.iml
+android/app/*.iml
+*.apk
+*.aab
+*.ap_
+*.keystore
+!debug.keystore

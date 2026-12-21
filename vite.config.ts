@@ -5,6 +5,8 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // Relative asset URLs so the same dist/ works on Web hosting and Android WebView.
+    base: './',
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {
