@@ -24,14 +24,14 @@ export const RoundFinancialSummaryModal: React.FC<RoundFinancialSummaryModalProp
   return (
     <div
       id="modal-financial-summary"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe animate-in fade-in select-none"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-stone-800 bg-[#12121c] p-5 shadow-2xl space-y-4 relative overflow-hidden">
+      <div className="w-full max-w-lg rounded-2xl border border-stone-800 bg-[#12121c] p-4 sm:p-5 shadow-2xl modal-panel-safe gap-3 relative">
         {/* Glow accent */}
         <div className={`absolute -right-10 -top-10 w-32 h-32 rounded-full blur-2xl pointer-events-none ${isNetPositive ? 'bg-emerald-500/10' : 'bg-red-500/10'}`} />
 
         {/* Modal Header */}
-        <div className="flex items-center justify-between border-b border-stone-800 pb-3">
+        <div className="flex items-center justify-between border-b border-stone-800 pb-3 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-yellow-600 text-stone-950 font-black shadow-md">
               <DollarSign className="h-5 w-5" />
@@ -54,6 +54,8 @@ export const RoundFinancialSummaryModal: React.FC<RoundFinancialSummaryModalProp
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        <div className="modal-body-scroll space-y-4 pr-0.5">
 
         {/* Stadium Attendance Bar (if Home Game) */}
         {summary.isHomeMatch && (
@@ -218,11 +220,13 @@ export const RoundFinancialSummaryModal: React.FC<RoundFinancialSummaryModalProp
           </div>
         )}
 
+        </div>
+
         {/* Button */}
         <button
           id="btn-confirm-financial-summary"
           onClick={onClose}
-          className="w-full rounded-xl bg-red-600 py-2.5 text-xs font-black uppercase text-white hover:bg-red-500 shadow-md shadow-red-950 transition active:scale-98"
+          className="w-full shrink-0 rounded-xl bg-red-600 py-2.5 text-xs font-black uppercase text-white hover:bg-red-500 shadow-md shadow-red-950 transition active:scale-98"
         >
           Continuar Gestión
         </button>

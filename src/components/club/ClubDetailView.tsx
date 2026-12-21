@@ -1,6 +1,6 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect , Suspense, lazy } from 'react';
 import { ClubProfile, Player } from '../../types';
-import { PlayerProfileModal } from '../common/PlayerProfileModal';
+const PlayerProfileModal = lazy(() => import('../common/PlayerProfileModal').then(m => ({ default: m.PlayerProfileModal })));
 import { useNavigation } from '../../context/NavigationContext';
 import { calculatePlayerMarketValue, evaluateTransferOffer, MarketPlayer, getOrCreateFreeAgentsPool, saveFreeAgentsPool } from '../../services/transferMarketLogic';
 import { ALL_CLUBS } from '../../data/clubs';
@@ -906,7 +906,7 @@ export const ClubDetailView: React.FC<ClubDetailViewProps> = ({
       )}
 
       {/* 6. BOTTOM TAB NAVIGATION BAR (Matching Screenshots) */}
-      <div className="fixed bottom-0 left-0 right-0 z-40 bg-[#0e0e16]/98 border-t border-stone-800 backdrop-blur-md px-2 py-2">
+      <div className="fixed bottom-0 left-0 right-0 z-40 bg-[#0e0e16]/98 border-t border-stone-800 px-2 pt-2 fixed-bar-safe-bottom">
         <div className="max-w-md mx-auto grid grid-cols-4 gap-1">
           <button
             onClick={() => setActiveTab('plantilla')}
@@ -1000,22 +1000,24 @@ export const ClubDetailView: React.FC<ClubDetailViewProps> = ({
 
       {/* Player Modal when clicking player */}
       {selectedPlayerModal && (
-        <PlayerProfileModal
-          player={selectedPlayerModal}
-          onClose={() => setSelectedPlayerModal(null)}
-          currentClubName={club.name}
-          leagueId={club.leagueId}
-          onOfferTransfer={club.id !== selectedClub?.id ? (p) => {
-            setSelectedPlayerModal(null);
-            handleOpenNegotiation(p);
-          } : undefined}
-        />
+        <Suspense fallback={null}>
+          <PlayerProfileModal
+            player={selectedPlayerModal}
+            onClose={() => setSelectedPlayerModal(null)}
+            currentClubName={club.name}
+            leagueId={club.leagueId}
+            onOfferTransfer={club.id !== selectedClub?.id ? (p) => {
+              setSelectedPlayerModal(null);
+              handleOpenNegotiation(p);
+            } : undefined}
+          />
+        </Suspense>
       )}
 
       {/* Help Modal */}
       {showHelpModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm animate-fadeIn">
-          <div className="w-full max-w-md rounded-2xl border border-stone-800 bg-[#161622] p-6 text-white shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-4 modal-backdrop-safe animate-fadeIn">
+          <div className="w-full max-w-md rounded-2xl border border-stone-800 bg-[#161622] p-5 sm:p-6 text-white shadow-2xl modal-panel-safe gap-4">
             <div className="flex items-center justify-between pb-3 border-b border-stone-800">
               <h3 className="font-black text-lg text-white flex items-center gap-2">
                 <HelpCircle className="h-5 w-5 text-amber-400" />
@@ -1023,7 +1025,7 @@ export const ClubDetailView: React.FC<ClubDetailViewProps> = ({
               </h3>
               <button onClick={() => setShowHelpModal(false)} className="text-stone-400 hover:text-white">✕</button>
             </div>
-            <div className="space-y-3 text-xs text-stone-300 leading-relaxed">
+            <div className="modal-body-scroll space-y-3 text-xs text-stone-300 leading-relaxed">
               <p>• <strong className="text-white">Finanzas Transparentes:</strong> Todas las cuentas del club son públicas. Revisa sus ingresos de taquilla, derechos de TV, masa salarial y balance neto.</p>
               <p>• <strong className="text-white">Acciones & Donaciones:</strong> Compra participaciones para recibir dividendos anuales o realiza donaciones para potenciar el presupuesto de fichajes.</p>
               <p>• <strong className="text-white">Información & Palmarés:</strong> Explora vitrina de copas, leyendas históricas y gráfico de posiciones en las últimas décadas.</p>
@@ -1043,10 +1045,10 @@ export const ClubDetailView: React.FC<ClubDetailViewProps> = ({
       {negotiationPlayer && (
         <div
           id="modal-direct-negotiation"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe animate-in fade-in"
         >
-          <div className="w-full max-w-lg rounded-2xl border border-stone-800 bg-[#14141f] p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-stone-800 pb-3">
+          <div className="w-full max-w-lg rounded-2xl border border-stone-800 bg-[#14141f] p-4 sm:p-5 shadow-2xl modal-panel-safe gap-3">
+            <div className="flex items-center justify-between border-b border-stone-800 pb-3 shrink-0">
               <div className="flex items-center gap-3">
                 <span className="text-3xl">{negotiationPlayer.flag}</span>
                 <div>
@@ -1064,6 +1066,7 @@ export const ClubDetailView: React.FC<ClubDetailViewProps> = ({
               </button>
             </div>
 
+            <div className="modal-body-scroll space-y-4 pr-0.5">
             {/* Representante */}
             {(() => {
               const ag = negotiationPlayer.agent || getPlayerAgent(negotiationPlayer);
@@ -1198,7 +1201,9 @@ export const ClubDetailView: React.FC<ClubDetailViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-800">
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-stone-800 shrink-0 bg-[#14141f]">
               <button
                 onClick={() => setNegotiationPlayer(null)}
                 className="rounded-xl border border-stone-700 px-4 py-2 text-xs font-bold text-stone-300 hover:bg-stone-800"

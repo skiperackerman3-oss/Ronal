@@ -43,7 +43,7 @@ export const Header: React.FC = () => {
   return (
     <header
       id="app-header"
-      className="sticky top-0 z-30 flex flex-col border-b border-stone-800 bg-[#101018]/95 px-3 py-2.5 backdrop-blur-md sm:px-6"
+      className="sticky top-0 z-30 flex flex-col border-b border-stone-800 bg-[#101018]/98 px-3 py-2.5 sm:px-6"
     >
       {/* Upper Navigation Bar */}
       <div className="flex items-center justify-between">

@@ -845,8 +845,8 @@ export const CalendarioPage: React.FC = () => {
 
       {/* Match Details Preview Modal */}
       {selectedMatch && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm animate-fade-in">
-          <div className="relative w-full max-w-md rounded-2xl border border-stone-800 bg-[#14141d] p-6 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe animate-fade-in">
+          <div className="relative w-full max-w-md rounded-2xl border border-stone-800 bg-[#14141d] p-5 sm:p-6 shadow-2xl modal-panel-safe overflow-y-auto space-y-4">
             <button
               onClick={() => setSelectedMatch(null)}
               className="absolute right-4 top-4 rounded-xl bg-stone-800/80 p-1.5 text-stone-400 hover:text-white hover:bg-stone-700 transition-colors cursor-pointer"

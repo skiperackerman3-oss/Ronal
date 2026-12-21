@@ -140,7 +140,7 @@ export const CanteraPage: React.FC = () => {
     <div className="space-y-5 text-white animate-fadeIn pb-12">
       {/* Toast Alert */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 rounded-2xl bg-emerald-600 px-5 py-3.5 text-white font-bold shadow-2xl border border-emerald-400 flex items-center gap-3 animate-bounce">
+        <div className="fixed right-4 sm:right-6 z-50 rounded-2xl bg-emerald-600 px-5 py-3.5 text-white font-bold shadow-2xl border border-emerald-400 flex items-center gap-3 animate-bounce" style={{ bottom: 'calc(1.5rem + var(--safe-area-bottom))' }}>
           <CheckCircle2 className="h-5 w-5" />
           <span className="text-sm">{toastMessage}</span>
         </div>
@@ -151,6 +151,8 @@ export const CanteraPage: React.FC = () => {
         <div className="h-44 sm:h-52 w-full relative overflow-hidden bg-stone-950">
           <img
             src="/cantera/campus.jpg"
+            loading="lazy"
+            decoding="async"
             alt="Campus de Cantera"
             className="w-full h-full object-cover opacity-60 transition-transform duration-700 hover:scale-105"
           />

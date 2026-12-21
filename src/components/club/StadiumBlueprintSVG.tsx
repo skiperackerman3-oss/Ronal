@@ -80,6 +80,8 @@ export const StadiumBlueprintSVG: React.FC<StadiumBlueprintSVGProps> = ({
       {/* Background Stadium Photo Render */}
       <div className="absolute inset-0 z-0">
         <img
+          loading="lazy"
+          decoding="async"
           src={currentImg}
           alt={cameraViews[viewMode].label}
           referrerPolicy="no-referrer"
@@ -91,7 +93,7 @@ export const StadiumBlueprintSVG: React.FC<StadiumBlueprintSVGProps> = ({
       {/* TOP BAR: View Mode Selector & Stadium Capacity Badge */}
       <div className="relative z-20 p-3 flex flex-wrap items-center justify-between gap-2">
         {/* Camera Views Selector */}
-        <div className="flex items-center gap-1 bg-stone-950/90 backdrop-blur-md border border-stone-700/80 p-1 rounded-xl shadow-xl">
+        <div className="flex items-center gap-1 bg-stone-950/90 border border-stone-700/80 p-1 rounded-xl shadow-xl">
           {(Object.keys(cameraViews) as Array<keyof typeof cameraViews>).map((mode) => {
             const isActive = viewMode === mode;
             return (
@@ -112,7 +114,7 @@ export const StadiumBlueprintSVG: React.FC<StadiumBlueprintSVGProps> = ({
         </div>
 
         {/* Stadium Capacity & Title */}
-        <div className="bg-stone-950/90 backdrop-blur-md border border-stone-700/80 rounded-xl px-3.5 py-1.5 text-right shadow-xl flex items-center gap-2.5">
+        <div className="bg-stone-950/90 border border-stone-700/80 rounded-xl px-3.5 py-1.5 text-right shadow-xl flex items-center gap-2.5">
           {clubLogo && (
             <img src={clubLogo} alt={clubName} className="h-7 w-7 object-contain" referrerPolicy="no-referrer" />
           )}
@@ -145,7 +147,7 @@ export const StadiumBlueprintSVG: React.FC<StadiumBlueprintSVGProps> = ({
                 : 'bg-black/20 border-white/20 hover:border-emerald-400/80'
             }`}
           >
-            <div className="bg-stone-950/95 backdrop-blur-md border border-emerald-500/80 px-3 py-1 rounded-lg text-emerald-300 text-xs font-black flex items-center gap-2 shadow-xl">
+            <div className="bg-stone-950/95 border border-emerald-500/80 px-3 py-1 rounded-lg text-emerald-300 text-xs font-black flex items-center gap-2 shadow-xl">
               <span>📣 Grada Popular (Bandeja Superior Mosaico)</span>
               <span className="text-white font-black">{newPop.toLocaleString()} asientos</span>
               {popAdded > 0 && <span className="text-amber-400 font-bold">(+{popAdded})</span>}
@@ -165,7 +167,7 @@ export const StadiumBlueprintSVG: React.FC<StadiumBlueprintSVGProps> = ({
                 : 'bg-black/20 border-white/20 hover:border-purple-400/80'
             }`}
           >
-            <div className="bg-stone-950/95 backdrop-blur-md border border-purple-500/80 px-3 py-1 rounded-lg text-purple-300 text-xs font-black flex items-center gap-2 shadow-xl">
+            <div className="bg-stone-950/95 border border-purple-500/80 px-3 py-1 rounded-lg text-purple-300 text-xs font-black flex items-center gap-2 shadow-xl">
               <span>⭐ Palcos & Skyboxes VIP (Franja Vidriada)</span>
               <span className="text-white font-black">{newVip.toLocaleString()} asientos</span>
               {vipAdded > 0 && <span className="text-amber-400 font-bold">(+{vipAdded})</span>}
@@ -187,7 +189,7 @@ export const StadiumBlueprintSVG: React.FC<StadiumBlueprintSVGProps> = ({
                   : 'bg-black/20 border-white/20 hover:border-blue-400/80'
               }`}
             >
-              <div className="bg-stone-950/95 backdrop-blur-md border border-blue-500/80 px-3 py-1 rounded-lg text-blue-300 text-xs font-black flex items-center gap-2 shadow-xl">
+              <div className="bg-stone-950/95 border border-blue-500/80 px-3 py-1 rounded-lg text-blue-300 text-xs font-black flex items-center gap-2 shadow-xl">
                 <span>🏟️ Platea General</span>
                 <span className="text-white font-black">{newPla.toLocaleString()}</span>
                 {plaAdded > 0 && <span className="text-amber-400 font-bold">(+{plaAdded})</span>}
@@ -207,7 +209,7 @@ export const StadiumBlueprintSVG: React.FC<StadiumBlueprintSVGProps> = ({
                   : 'bg-black/20 border-white/20 hover:border-amber-400/80'
               }`}
             >
-              <div className="bg-stone-950/95 backdrop-blur-md border border-amber-500/80 px-3 py-1 rounded-lg text-amber-300 text-xs font-black flex items-center gap-2 shadow-xl">
+              <div className="bg-stone-950/95 border border-amber-500/80 px-3 py-1 rounded-lg text-amber-300 text-xs font-black flex items-center gap-2 shadow-xl">
                 <span>☂️ Preferencial Sombra</span>
                 <span className="text-white font-black">{newPre.toLocaleString()}</span>
                 {preAdded > 0 && <span className="text-amber-400 font-bold">(+{preAdded})</span>}
@@ -218,7 +220,7 @@ export const StadiumBlueprintSVG: React.FC<StadiumBlueprintSVGProps> = ({
       )}
 
       {/* BOTTOM CONTROL FOOTER & SECTOR QUICK ACCESS */}
-      <div className="relative z-20 w-full bg-stone-950/90 backdrop-blur-md border-t border-stone-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-stone-300">
+      <div className="relative z-20 w-full bg-stone-950/90 border-t border-stone-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-stone-300">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-stone-400 font-semibold">Sectores:</span>
           <button

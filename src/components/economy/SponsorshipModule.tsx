@@ -480,8 +480,9 @@ export const SponsorshipModule: React.FC<SponsorshipModuleProps> = ({
 
       {/* 4. MODAL / DRAWER DE NEGOCIACIÓN INTERACTIVA */}
       {selectedContractForNegotiation && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm animate-fadeIn">
-          <div className="w-full max-w-xl rounded-3xl border border-stone-800 bg-[#151522] p-6 text-white shadow-2xl space-y-5 relative">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe animate-fadeIn">
+          <div className="w-full max-w-xl rounded-3xl border border-stone-800 bg-[#151522] p-5 sm:p-6 text-white shadow-2xl modal-panel-safe relative">
+            <div className="modal-body-scroll space-y-5 pr-0.5">
             {/* Header del Modal */}
             <div className="flex items-center justify-between border-b border-stone-800 pb-4">
               <div className="flex items-center gap-3">
@@ -652,6 +653,7 @@ export const SponsorshipModule: React.FC<SponsorshipModuleProps> = ({
                 </button>
               </div>
             )}
+            </div>
           </div>
         </div>
       )}

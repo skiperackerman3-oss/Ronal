@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, Suspense, lazy } from 'react';
 import { PageHeader } from '../components/common/PageHeader';
 import {
   ArrowLeftRight,
@@ -26,7 +26,17 @@ import {
 } from 'lucide-react';
 import { useNavigation } from '../context/NavigationContext';
 import { ClubClickable } from '../components/common/ClubClickable';
-import { PlayerProfileModal } from '../components/common/PlayerProfileModal';
+const PlayerProfileModal = lazy(() => import('../components/common/PlayerProfileModal').then(m => ({ default: m.PlayerProfileModal })));
+
+let cachedMarketPoolKey = '';
+let cachedMarketPoolData: MarketPlayer[] | null = null;
+let marketPoolRevision = 0;
+
+export function invalidateTransferMarketPoolCache(): void {
+  marketPoolRevision += 1;
+  cachedMarketPoolKey = '';
+  cachedMarketPoolData = null;
+}
 import { ALL_CLUBS, LEAGUES } from '../data/clubs';
 import { getPlayerAgent } from '../utils/agents';
 import { formatMoneyAmount } from '../utils/clubService';
@@ -49,7 +59,7 @@ import { flushStorageNow } from '../platform/storageFactory';
 import { Player } from '../types';
 
 export const FichajesPage: React.FC = () => {
-  const { selectedClub, setSelectedClub, openModule, deductFromTreasury, seasonYear, tournamentType } = useNavigation();
+  const { selectedClub, setSelectedClub, openModule, deductFromTreasury, seasonYear, tournamentType, gameSeed, gameRound } = useNavigation();
 
   // Active Tab
   const [activeTab, setActiveTab] = useState<'market' | 'negotiations' | 'scouting' | 'contracts'>('market');
@@ -134,13 +144,21 @@ export const FichajesPage: React.FC = () => {
     }
   ]);
 
-  // Load and auto-calculate Transfermarkt prices automatically on mount / club change
+  // Load and auto-calculate Transfermarkt prices with (seed, round, club, revision) memoization
   useEffect(() => {
+    const cacheKey = `${gameSeed}_${gameRound}_${selectedClub.id}_${marketPoolRevision}`;
+    if (cachedMarketPoolData && cachedMarketPoolKey === cacheKey) {
+      setMarketPlayers(cachedMarketPoolData);
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     const pool = loadGlobalTransferMarketPool(selectedClub.id);
+    cachedMarketPoolKey = cacheKey;
+    cachedMarketPoolData = pool;
     setMarketPlayers(pool);
     setIsLoading(false);
-  }, [selectedClub.id]);
+  }, [selectedClub.id, gameSeed, gameRound]);
 
   // Reset pagination when filters or sort change
   useEffect(() => {
@@ -168,6 +186,13 @@ export const FichajesPage: React.FC = () => {
       };
     });
   }, [selectedClub]);
+
+  // Memoized Scouting Wonderkids (P2 #12)
+  const scoutingWonderkids = useMemo(() => {
+    return marketPlayers
+      .filter(p => p.age <= 21 && p.clubId !== selectedClub.id)
+      .slice(0, 9);
+  }, [marketPlayers, selectedClub.id]);
 
   // Filtered Players in Market
   const filteredPlayers = useMemo(() => {
@@ -358,7 +383,8 @@ export const FichajesPage: React.FC = () => {
         saveFreeAgentsPool(updatedFreeAgents);
       }
 
-      // 4. Update local market pool state so they disappear
+      // 4. Update local market pool state and invalidate cache so they disappear
+      invalidateTransferMarketPoolCache();
       setMarketPlayers(prev => prev.filter(p => p.id !== negotiationPlayer.id));
     }
 
@@ -1001,10 +1027,7 @@ export const FichajesPage: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {marketPlayers
-              .filter(p => p.age <= 21 && p.clubId !== selectedClub.id)
-              .slice(0, 9)
-              .map(wonderkid => (
+            {scoutingWonderkids.map(wonderkid => (
                 <div
                   key={wonderkid.id}
                   id={`wonderkid-card-${wonderkid.id}`}
@@ -1115,21 +1138,23 @@ export const FichajesPage: React.FC = () => {
 
       {/* MODAL: ANÁLISIS DETALLADO TRANSFERMARKT */}
       {selectedPlayer && (
-        <PlayerProfileModal
-          player={selectedPlayer as any}
-          onClose={() => setSelectedPlayer(null)}
-          onOfferTransfer={(p) => handleOpenNegotiation(p as any)}
-        />
+        <Suspense fallback={null}>
+          <PlayerProfileModal
+            player={selectedPlayer as any}
+            onClose={() => setSelectedPlayer(null)}
+            onOfferTransfer={(p) => handleOpenNegotiation(p as any)}
+          />
+        </Suspense>
       )}
 
       {/* MODAL: NEGOCIACIÓN DE TRASPASO */}
       {negotiationPlayer && (
         <div
           id="modal-negotiation"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe animate-in fade-in"
         >
-          <div className="w-full max-w-lg rounded-2xl border border-stone-800 bg-[#14141f] p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-stone-800 pb-3">
+          <div className="w-full max-w-lg rounded-2xl border border-stone-800 bg-[#14141f] p-4 sm:p-5 shadow-2xl modal-panel-safe gap-3">
+            <div className="flex items-center justify-between border-b border-stone-800 pb-3 shrink-0">
               <div className="flex items-center gap-3">
                 <span className="text-3xl">{negotiationPlayer.flag}</span>
                 <div>
@@ -1149,6 +1174,8 @@ export const FichajesPage: React.FC = () => {
                 <X className="h-5 w-5" />
               </button>
             </div>
+
+            <div className="modal-body-scroll space-y-4 pr-0.5">
 
             {/* Negotiation Form or Contract Signing Form */}
             {isContractSigningPhase ? (
@@ -1452,7 +1479,9 @@ export const FichajesPage: React.FC = () => {
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-800">
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-stone-800 shrink-0 bg-[#14141f]">
               <button
                 onClick={() => {
                   setNegotiationPlayer(null);

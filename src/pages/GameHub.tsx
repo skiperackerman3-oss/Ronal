@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo , Suspense, lazy } from 'react';
 import { useNavigation } from '../context/NavigationContext';
 import { IconHelper } from '../components/common/IconHelper';
 import { ChevronLeft, FastForward, Shield, Bell, DollarSign, Calendar, X, Sparkles, MapPin, Play, Clock, Trophy, FileText, AlertTriangle, Zap, CheckCircle2, RefreshCw } from 'lucide-react';
@@ -7,7 +7,7 @@ import { ALL_DATABASE_CLUBS } from '../data/clubs';
 import { generateLeagueSchedule, parseMatchDateTimeValue } from '../utils/scheduleGenerator';
 import { computePlayoffBracket } from '../utils/playoffEngine';
 import { calculateLeagueStandings } from '../utils/standingsEngine';
-import { LiveMatchModal } from '../components/match/LiveMatchModal';
+const LiveMatchModal = lazy(() => import('../components/match/LiveMatchModal').then(m => ({ default: m.LiveMatchModal })));
 import { PostMatchSummaryModal } from '../components/match/PostMatchSummaryModal';
 import { simulateFullMatch } from '../utils/matchSimulator';
 import { getCompleteClubRoster, calculateStartingXIOvr, resolveStartingXI } from '../utils/players';
@@ -534,11 +534,11 @@ export const GameHub: React.FC = () => {
         return (
           <div
             id="pending-match-blocker-modal-overlay"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fade-in"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe animate-fade-in"
           >
             <div
               id="pending-match-blocker-card"
-              className="w-full max-w-md rounded-2xl border border-amber-500/50 bg-[#14141f] shadow-2xl p-5 space-y-4"
+              className="w-full max-w-md rounded-2xl border border-amber-500/50 bg-[#14141f] shadow-2xl p-5 modal-panel-safe overflow-y-auto space-y-4"
             >
               {/* Blocker Header */}
               <div className="flex items-center gap-3 border-b border-stone-800 pb-3.5">
@@ -675,7 +675,7 @@ export const GameHub: React.FC = () => {
 
       {/* SECONDARY MODULE MODAL */}
       {activeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 ">
           <div className="relative w-full max-w-md rounded-2xl border border-stone-800 bg-[#121218] p-5 shadow-2xl">
             <div className="flex items-center justify-between border-b border-stone-800 pb-3">
               <div className="flex items-center gap-2.5">
@@ -851,8 +851,8 @@ export const GameHub: React.FC = () => {
 
       {/* Match Detail Modal (Ficha del Partido) */}
       {selectedMatchDetails && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl border border-stone-800 bg-[#12121a] p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe">
+          <div className="w-full max-w-md rounded-2xl border border-stone-800 bg-[#12121a] p-5 modal-panel-safe overflow-y-auto space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-stone-800 pb-3">
               <div className="flex items-center gap-2">
                 <Calendar className="h-4 w-4 text-red-500" />
@@ -1029,12 +1029,14 @@ export const GameHub: React.FC = () => {
       )}
 
       {showLiveMatch && currentLiveMatch && (
-        <LiveMatchModal
-          match={currentLiveMatch}
-          userClub={selectedClub}
-          onClose={() => setShowLiveMatch(false)}
-          onMatchComplete={handleMatchComplete}
-        />
+        <Suspense fallback={null}>
+          <LiveMatchModal
+            match={currentLiveMatch}
+            userClub={selectedClub}
+            onClose={() => setShowLiveMatch(false)}
+            onMatchComplete={handleMatchComplete}
+          />
+        </Suspense>
       )}
 
       {/* Canonical Post Match Summary Modal */}

@@ -1,6 +1,7 @@
 import { Player, ClubProfile, MatchState } from '../types';
 import { registry } from './finance';
-import { getItemForCurrentSave, setItemForCurrentSave, removeItemForCurrentSave } from './saveManager';
+import { getActiveGameSeed, getItemForCurrentSave, setItemForCurrentSave, removeItemForCurrentSave } from './saveManager';
+import { registerBeforeFlushHook } from '../platform/storageFactory';
 
 export type CompetitionType = 'LIGA' | 'COPA_NACIONAL' | 'INTERNACIONAL';
 
@@ -62,6 +63,61 @@ export interface CompetitionStatsBucket {
 }
 
 const LEGACY_STORAGE_KEY = 'player_league_stats';
+
+interface CachedStatsBucket {
+  seed: string;
+  raw: string | null;
+  bucket: CompetitionStatsBucket;
+  dirty: boolean;
+}
+
+const statsBucketCache: Partial<Record<CompetitionType, CachedStatsBucket>> = {};
+let statsBatchDepth = 0;
+
+export function clearPlayerStatsMemoryCache(): void {
+  delete statsBucketCache.LIGA;
+  delete statsBucketCache.COPA_NACIONAL;
+  delete statsBucketCache.INTERNACIONAL;
+  statsBatchDepth = 0;
+}
+
+export function beginPlayerStatsBatch(): void {
+  statsBatchDepth += 1;
+}
+
+export function flushPlayerStatsBatch(): void {
+  const activeSeed = getActiveGameSeed();
+  (Object.keys(STATS_KEYS) as CompetitionType[]).forEach(compType => {
+    const entry = statsBucketCache[compType];
+    if (!entry || !entry.dirty) return;
+    if (entry.seed !== activeSeed) {
+      delete statsBucketCache[compType];
+      return;
+    }
+    try {
+      if (entry.bucket.processedMatchIds.length > 300) {
+        entry.bucket.processedMatchIds = entry.bucket.processedMatchIds.slice(-300);
+      }
+      const serialized = JSON.stringify(entry.bucket);
+      setItemForCurrentSave(STATS_KEYS[compType], serialized);
+      entry.raw = serialized;
+      entry.dirty = false;
+    } catch (err) {
+      console.error(`Error flushing stats bucket ${compType}:`, err);
+    }
+  });
+}
+
+export function endPlayerStatsBatch(): void {
+  if (statsBatchDepth > 0) {
+    statsBatchDepth -= 1;
+  }
+  if (statsBatchDepth === 0) {
+    flushPlayerStatsBatch();
+  }
+}
+
+registerBeforeFlushHook(flushPlayerStatsBatch);
 
 export function createEmptyCompetitionStats(): CompetitionStats {
   return {
@@ -281,20 +337,48 @@ export function migrateLegacyPlayerStatsIfNeeded(): void {
  */
 export function getCompetitionStatsBucket(compType: CompetitionType): CompetitionStatsBucket {
   migrateLegacyPlayerStatsIfNeeded();
+  const activeSeed = getActiveGameSeed();
+  const cached = statsBucketCache[compType];
+  if (cached && cached.seed === activeSeed) {
+    if (cached.dirty) {
+      return cached.bucket;
+    }
+    const rawNow = getItemForCurrentSave(STATS_KEYS[compType]);
+    if (rawNow === cached.raw) {
+      return cached.bucket;
+    }
+  }
+
+  let raw: string | null = null;
   try {
-    const raw = getItemForCurrentSave(STATS_KEYS[compType]);
+    raw = getItemForCurrentSave(STATS_KEYS[compType]);
     if (raw) {
       const parsed: CompetitionStatsBucket = JSON.parse(raw);
       if (!parsed.processedMatchIds) parsed.processedMatchIds = [];
       if (!parsed.statsMap) parsed.statsMap = {};
+      statsBucketCache[compType] = {
+        seed: activeSeed,
+        raw,
+        bucket: parsed,
+        dirty: false,
+      };
       return parsed;
     }
   } catch {}
-  return { processedMatchIds: [], statsMap: {} };
+
+  const emptyBucket: CompetitionStatsBucket = { processedMatchIds: [], statsMap: {} };
+  statsBucketCache[compType] = {
+    seed: activeSeed,
+    raw: null,
+    bucket: emptyBucket,
+    dirty: false,
+  };
+  return emptyBucket;
 }
 
 /**
  * Saves a single bucket to save storage.
+ * When a stats batch is active, defers JSON serialization and storage write until flushPlayerStatsBatch().
  */
 export function saveCompetitionStatsBucket(compType: CompetitionType, bucket: CompetitionStatsBucket): void {
   try {
@@ -302,7 +386,25 @@ export function saveCompetitionStatsBucket(compType: CompetitionType, bucket: Co
     if (bucket.processedMatchIds.length > 300) {
       bucket.processedMatchIds = bucket.processedMatchIds.slice(-300);
     }
-    setItemForCurrentSave(STATS_KEYS[compType], JSON.stringify(bucket));
+    const activeSeed = getActiveGameSeed();
+    if (statsBatchDepth > 0) {
+      const prev = statsBucketCache[compType];
+      statsBucketCache[compType] = {
+        seed: activeSeed,
+        raw: prev && prev.seed === activeSeed ? prev.raw : null,
+        bucket,
+        dirty: true,
+      };
+      return;
+    }
+    const serialized = JSON.stringify(bucket);
+    setItemForCurrentSave(STATS_KEYS[compType], serialized);
+    statsBucketCache[compType] = {
+      seed: activeSeed,
+      raw: serialized,
+      bucket,
+      dirty: false,
+    };
   } catch (err) {
     console.error(`Error saving stats bucket ${compType}:`, err);
   }
@@ -704,6 +806,7 @@ export function ensureSeededLeaguePlayerStats(leagueId: string, leagueClubs: Clu
  * Resets stored player stats for all 3 buckets.
  */
 export function resetStoredPlayerStats(): void {
+  clearPlayerStatsMemoryCache();
   saveCompetitionStatsBucket('LIGA', { processedMatchIds: [], statsMap: {} });
   saveCompetitionStatsBucket('COPA_NACIONAL', { processedMatchIds: [], statsMap: {} });
   saveCompetitionStatsBucket('INTERNACIONAL', { processedMatchIds: [], statsMap: {} });

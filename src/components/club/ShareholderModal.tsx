@@ -47,8 +47,8 @@ export const ShareholderModal: React.FC<ShareholderModalProps> = ({ club, onClos
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm animate-fadeIn">
-      <div className="w-full max-w-lg rounded-2xl border border-stone-800 bg-[#161624] p-6 text-white shadow-2xl space-y-5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe animate-fadeIn">
+      <div className="w-full max-w-lg rounded-2xl border border-stone-800 bg-[#161624] p-5 sm:p-6 text-white shadow-2xl modal-panel-safe overflow-y-auto space-y-5">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-stone-800 pb-3">
           <div className="flex items-center gap-2">

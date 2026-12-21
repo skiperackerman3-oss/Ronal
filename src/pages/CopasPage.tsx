@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState , Suspense, lazy } from 'react';
 import { PageHeader } from '../components/common/PageHeader';
 import {
   Shield,
@@ -36,7 +36,7 @@ import {
   NATIONAL_FEDERATIONS
 } from '../data/clubs';
 import { NationalCupInfo, InternationalCompetition, CupBracketRound } from '../types';
-import { TournamentDetailModal } from '../components/TournamentDetailModal';
+const TournamentDetailModal = lazy(() => import('../components/TournamentDetailModal').then(m => ({ default: m.TournamentDetailModal })));
 import { getCupTournamentData, isSameTeam } from '../utils/cupTournamentEngine';
 
 export const CopasPage: React.FC = () => {
@@ -146,14 +146,14 @@ export const CopasPage: React.FC = () => {
     <div id="screen-copas" className="space-y-6">
       {/* Modal de Detalle de Torneo Interactivo */}
       {(inspectedCup || inspectedInternationalComp) && (
-        <TournamentDetailModal
+        <Suspense fallback={null}><TournamentDetailModal
           cup={inspectedCup}
           internationalComp={inspectedInternationalComp}
           onClose={() => {
             setInspectedCup(null);
             setInspectedInternationalComp(null);
           }}
-        />
+        /></Suspense>
       )}
 
       <PageHeader

@@ -127,8 +127,8 @@ export const ContractRenewalModal: React.FC<ContractRenewalModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-700/80 rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-200 my-6">
+    <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center px-3 sm:px-4 modal-backdrop-safe overflow-y-auto">
+      <div className="bg-slate-900 border border-slate-700/80 rounded-2xl max-w-lg w-full modal-panel-safe overflow-y-auto shadow-2xl animate-in fade-in zoom-in-95 duration-200">
         
         {/* Header */}
         <div className="bg-gradient-to-r from-emerald-900/40 via-slate-900 to-cyan-900/40 border-b border-slate-800 p-4 flex items-center justify-between">

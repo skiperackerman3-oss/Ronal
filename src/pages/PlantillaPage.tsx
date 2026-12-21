@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect , Suspense, lazy } from 'react';
 import { PageHeader } from '../components/common/PageHeader';
 import { 
   Users, 
@@ -33,7 +33,7 @@ import { formatMoneyAmount } from '../utils/clubService';
 import { getItemForCurrentSave } from '../utils/saveManager';
 import { flushStorageNow } from '../platform/storageFactory';
 import { ContractRenewalModal } from '../components/club/ContractRenewalModal';
-import { PlayerProfileModal } from '../components/common/PlayerProfileModal';
+const PlayerProfileModal = lazy(() => import('../components/common/PlayerProfileModal').then(m => ({ default: m.PlayerProfileModal })));
 import { LineupTacticsModal } from '../components/club/LineupTacticsModal';
 import { getPlayerAgent } from '../utils/agents';
 import { ALL_CLUBS } from '../data/clubs';
@@ -1044,7 +1044,7 @@ export const PlantillaPage: React.FC = () => {
 
       {/* Player Profile Modal */}
       {selectedPlayer && (
-        <PlayerProfileModal
+        <Suspense fallback={null}><PlayerProfileModal
           player={selectedPlayer}
           onClose={() => setSelectedPlayer(null)}
           currentClubName={selectedClub.name}
@@ -1052,13 +1052,13 @@ export const PlantillaPage: React.FC = () => {
           onRenewContract={(p) => setPlayerToRenew(p)}
           onLoanPlayer={(p) => handleOpenLoan(p)}
           onSellPlayer={(p) => handleOpenSell(p)}
-        />
+        /></Suspense>
       )}
 
       {/* Sell Modal */}
       {playerToSell && sellOffer && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm animate-fade-in">
-          <div className="w-full max-w-sm rounded-2xl border border-rose-800 bg-[#14141d] p-6 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe animate-fade-in">
+          <div className="w-full max-w-sm rounded-2xl border border-rose-800 bg-[#14141d] p-5 sm:p-6 shadow-2xl modal-panel-safe overflow-y-auto space-y-4">
             <h3 className="text-lg font-black text-white">Oferta de Traspaso</h3>
             <p className="text-sm text-stone-300">
               El club <strong className="text-rose-400">{sellOffer.clubName}</strong> ha hecho una oferta por <strong>{playerToSell.name}</strong>.
@@ -1090,7 +1090,7 @@ export const PlantillaPage: React.FC = () => {
 
       {/* Loan Modal */}
       {playerToLoan && loanOffer && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm animate-fade-in">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 px-3 sm:px-4 modal-backdrop-safe animate-fade-in">
           <div className="w-full max-w-sm rounded-2xl border border-indigo-800 bg-[#14141d] p-6 shadow-2xl space-y-4">
             <h3 className="text-lg font-black text-white">Oferta de Cesión</h3>
             <p className="text-sm text-stone-300">

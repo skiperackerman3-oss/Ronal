@@ -17,7 +17,7 @@ import {
 import { ALL_DATABASE_CLUBS, ALL_NATIONAL_CUPS, ALL_INTERNATIONAL_COMPETITIONS, LEAGUES } from '../data/clubs';
 import { getCompleteClubRoster, calculateStartingXIOvr, resolveStartingXI } from './players';
 import { simulateFullMatch } from './matchSimulator';
-import { recordMatchStats, getTopScorers } from './playerStats';
+import { recordMatchStats, getTopScorers, beginPlayerStatsBatch, endPlayerStatsBatch } from './playerStats';
 import { getActiveGameSeed, getItemForCurrentSave, setItemForCurrentSave, removeItemForCurrentSave, getGlobalStorageItem, removeRawStorageKey } from './saveManager';
 import type { DynamicCupTournamentState, CupPrizeEvent } from '../types/cup';
 export type { DynamicCupTournamentState, CupPrizeEvent };
@@ -2037,7 +2037,7 @@ export function simulateCupMatch(
         bracketMatch.winnerTeamName = penHome > penAway ? homeTeamName : awayTeamName;
       }
     }
-    console.log(`Match ${matchId} finished. Winner: ${bracketMatch.winnerTeamName || 'TBD (Ida)'}`);
+
   }
 
   // AUTO-SIMULATION OF SIBLING AI MATCHES IN THE SAME PHASE
@@ -2244,6 +2244,25 @@ export function simulateCupMatch(
 // -----------------------------------------------------------------------------
 
 export function simulateCupMatchesForRound(
+  roundNumber: number,
+  gameSeed: number = 0,
+  userClubId: string = '',
+  tournamentType: string = 'Apertura',
+  seasonYear: number = 2026,
+  recordedResults: Record<string, { homeScore: number; awayScore: number }> = {}
+): {
+  simulatedCount: number;
+  prizesAwarded: CupPrizeEvent[];
+} {
+  beginPlayerStatsBatch();
+  try {
+    return simulateCupMatchesForRoundInternal(roundNumber, gameSeed, userClubId, tournamentType, seasonYear, recordedResults);
+  } finally {
+    endPlayerStatsBatch();
+  }
+}
+
+function simulateCupMatchesForRoundInternal(
   roundNumber: number,
   gameSeed: number = 0,
   userClubId: string = '',
