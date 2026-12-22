@@ -530,7 +530,8 @@ export function executeCanonicalCpuLeagueMatch(
     awayTeamId: cpuMatch.awayTeam.id,
     homeLineup: homeLineupRes.canonicalInputs,
     awayLineup: awayLineupRes.canonicalInputs,
-    seed: matchSeed
+    seed: matchSeed,
+    isNeutral: !!cpuMatch.isNeutral
   };
 
   const canonicalResult: CanonicalMatchResult = simulateCanonicalMatch(canonicalInput);

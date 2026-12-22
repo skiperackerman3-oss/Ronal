@@ -1,28 +1,36 @@
 /**
- * MOTOR CANÓNICO AISLADO - FASE 0.3
- * 
- * Implementa estrictamente las fórmulas y parámetros oficiales aprobados.
- * No modifica archivos existentes de producción.
- * No introduce Dixon-Coles (rho = 0).
- * Genera matriz Poisson bivariada independiente 16x16 (goles 0 a 15).
- * Muestrea el marcador directamente de la matriz acumulativa normalizada.
- * Deriva 1X2 a partir del marcador muestreado.
+ * MOTOR CANÓNICO UNIFICADO — PASO 1 (PROPUESTA 1A)
+ *
+ * Delega el cálculo matemático (Poisson + Dixon-Coles 16x16, normalización y muestreo)
+ * a `generatePhase55Matrix` y `sampleScoreFromPhase55Matrix` de `matchEngine.ts`,
+ * garantizando paridad determinista total con la misma entrada y semilla.
+ * Conserva íntegramente `validateLineup`, hash determinista, estados `BLOCKED`
+ * y `CanonicalMatchSnapshot`.
  */
 
+import {
+  PHASE55_CONSTANTS,
+  createPRNG,
+  generatePhase55Matrix,
+  hashString,
+  poisson,
+  sampleScoreFromPhase55Matrix
+} from './matchEngine';
+
 export const CANONICAL_PARAMETERS = {
-  H: 55,
-  GD_MAX: 3.7,
-  D_SCALE: 700,
-  T0: 2.70,
-  T_BUMP: 1.70,
-  T_SCALE: 800,
-  MIN_LAMBDA: 0.05,
-  rho: 0,
-  kappa: 5,
-  kappaStatus: 'DESIGN_ANCHORED'
+  H: PHASE55_CONSTANTS.HOME_ELO,
+  GD_MAX: PHASE55_CONSTANTS.GD_MAX,
+  D_SCALE: PHASE55_CONSTANTS.D_SCALE,
+  T0: PHASE55_CONSTANTS.T0,
+  T_BUMP: PHASE55_CONSTANTS.T_BUMP,
+  T_SCALE: PHASE55_CONSTANTS.T_SCALE,
+  MIN_LAMBDA: PHASE55_CONSTANTS.MIN_LAMBDA,
+  rho: PHASE55_CONSTANTS.RHO,
+  kappa: PHASE55_CONSTANTS.K,
+  kappaStatus: 'UNIFIED_PROPUESTA_1A'
 } as const;
 
-export const ENGINE_VERSION = 'CANONICAL_POISSON_16X16_V1';
+export const ENGINE_VERSION = 'UNIFIED_POISSON_DC_16X16_V2';
 export const RNG_VERSION = 'MULBERRY32_V1';
 export const HASH_VERSION = 'DJB2_32_V1';
 
@@ -47,6 +55,7 @@ export interface CanonicalMatchInput {
   homeLineup: CanonicalPlayerInput[];
   awayLineup: CanonicalPlayerInput[];
   seed: number;
+  isNeutral?: boolean;
 }
 
 export interface CanonicalLineupSnapshot {
@@ -73,6 +82,7 @@ export interface CanonicalMatchSnapshot {
   parameters: typeof CANONICAL_PARAMETERS;
   homeLineup: CanonicalLineupSnapshot;
   awayLineup: CanonicalLineupSnapshot;
+  isNeutral?: boolean;
   deltaOvr: number;
   D: number;
   expectedGD: number;
@@ -106,47 +116,25 @@ export interface CanonicalMatchBlocked {
 export type CanonicalMatchResult = CanonicalMatchSuccess | CanonicalMatchBlocked;
 
 /**
- * Función Hash DJB2 (32-bit unsigned)
+ * Función Hash DJB2 (32-bit unsigned) — delega en matchEngine.ts
  */
 export function hashStringDjb2(str: string): number {
-  let hash = 5381;
-  for (let i = 0; i < str.length; i++) {
-    hash = (hash * 33) ^ str.charCodeAt(i);
-  }
-  return hash >>> 0;
+  return hashString(str);
 }
 
 /**
- * Generador Mulberry32 (32-bit PRNG determinista)
- * Coincide con la implementación de createPRNG en matchEngine.ts y scheduleGenerator.ts
+ * Generador Mulberry32 (32-bit PRNG determinista) — delega en matchEngine.ts
  */
 export function createMulberry32(seed: number): () => number {
-  let s = seed >>> 0;
-  return function (): number {
-    s = (s + 0x6D2B79F5) | 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+  return createPRNG(seed);
 }
 
 /**
- * Calcula el factorial exacto para enteros k >= 0 (hasta 15!)
+ * Probabilidad puntual de Poisson P(X = k | lambda) — delega en matchEngine.ts
  */
-const FACTORIAL_TABLE: number[] = [
-  1, 1, 2, 6, 24, 120, 720, 5040, 40320, 362880, 3628800, 39916800,
-  479001600, 6227020800, 87178291200, 1307674368000
-];
-
 export function poissonProbability(k: number, lambda: number): number {
   if (k < 0) return 0;
-  if (k > 15) {
-    // Si k > 15, calcular recursivamente
-    let fact = FACTORIAL_TABLE[15];
-    for (let i = 16; i <= k; i++) fact *= i;
-    return (Math.pow(lambda, k) * Math.exp(-lambda)) / fact;
-  }
-  return (Math.pow(lambda, k) * Math.exp(-lambda)) / FACTORIAL_TABLE[k];
+  return poisson(k, lambda);
 }
 
 /**
@@ -245,7 +233,7 @@ export function calculateLineupOvr(players: CanonicalPlayerInput[]): number {
 
 /**
  * Genera la matriz de Poisson 16x16 (0..15 para home y away)
- * Retorna matriz normalizada, pérdida de truncamiento y probabilidades 1X2 teóricas.
+ * Retorna matriz normalizada, pérdida de truncamiento y suma cruda.
  */
 export function computePoisson16x16Matrix(lambdaHome: number, lambdaAway: number): {
   rawMatrix: number[][];       // 16x16 probabilidades antes de normalizar
@@ -261,7 +249,7 @@ export function computePoisson16x16Matrix(lambdaHome: number, lambdaAway: number
     const pH = poissonProbability(h, lambdaHome);
     for (let a = 0; a <= 15; a++) {
       const pA = poissonProbability(a, lambdaAway);
-      const cellProb = pH * pA; // rho = 0, independientes
+      const cellProb = pH * pA;
       rawMatrix[h][a] = cellProb;
       rawSum += cellProb;
     }
@@ -286,7 +274,7 @@ export function computePoisson16x16Matrix(lambdaHome: number, lambdaAway: number
 }
 
 /**
- * Muestrea un marcador (home, away) directamente de la matriz 16x16 acumulada
+ * Muestrea un marcador (home, away) directamente de una matriz 16x16 normalizada
  * usando un valor uniforme u en [0, 1).
  */
 export function sampleScoreFromMatrix(normalizedMatrix: number[][], u: number): { home: number; away: number } {
@@ -299,12 +287,11 @@ export function sampleScoreFromMatrix(normalizedMatrix: number[][], u: number): 
       }
     }
   }
-  // En caso de redondeo de punto flotante al límite superior (u ~ 0.999999999)
   return { home: 15, away: 15 };
 }
 
 /**
- * EJECUTOR CANÓNICO DEL PARTIDO
+ * EJECUTOR CANÓNICO DEL PARTIDO (UNIFICADO CON matchEngine.ts — PROPUESTA 1A)
  */
 export function simulateCanonicalMatch(input: CanonicalMatchInput): CanonicalMatchResult {
   // 1. Validar elegibilidad estricta de 11 jugadores
@@ -349,42 +336,24 @@ export function simulateCanonicalMatch(input: CanonicalMatchInput): CanonicalMat
   // 3. Calcular OVRs flotantes no redondeados
   const homeOvr = calculateLineupOvr(homeSorted);
   const awayOvr = calculateLineupOvr(awaySorted);
+  const isNeutral = !!input.isNeutral;
 
-  // 4. Fórmulas Oficiales Inmutables
-  // ΔOVR = OVR_H - OVR_A
-  const deltaOvr = homeOvr - awayOvr;
+  // 4. Delegar cálculo matemático completo (Poisson + Dixon-Coles 16x16) al motor único
+  const matrix = generatePhase55Matrix(homeOvr, awayOvr, isNeutral);
 
-  // D = 5 * ΔOVR
-  const D = 5 * deltaOvr;
-
-  // GD = 3.7 * tanh((D + 55) / 700)
-  const expectedGD = CANONICAL_PARAMETERS.GD_MAX * Math.tanh((D + CANONICAL_PARAMETERS.H) / CANONICAL_PARAMETERS.D_SCALE);
-
-  // T = 2.70 + 1.70 * (1 - exp(-abs(D) / 800))
-  const expectedTotal = CANONICAL_PARAMETERS.T0 + CANONICAL_PARAMETERS.T_BUMP * (1 - Math.exp(-Math.abs(D) / CANONICAL_PARAMETERS.T_SCALE));
-
-  // lambdaHome = max((T + GD) / 2, 0.05)
-  const lambdaHome = Math.max((expectedTotal + expectedGD) / 2, CANONICAL_PARAMETERS.MIN_LAMBDA);
-
-  // lambdaAway = max((T - GD) / 2, 0.05)
-  const lambdaAway = Math.max((expectedTotal - expectedGD) / 2, CANONICAL_PARAMETERS.MIN_LAMBDA);
-
-  // 5. Matriz Poisson 16x16
-  const { normalizedMatrix, truncationLoss } = computePoisson16x16Matrix(lambdaHome, lambdaAway);
-
-  // 6. PRNG determinista Mulberry32
+  // 5. PRNG determinista Mulberry32 (compartido con matchEngine.ts)
   const rng = createMulberry32(input.seed);
   const u = rng(); // Tirada uniforme en [0, 1)
 
-  // 7. Muestreo del marcador atómico
-  const score = sampleScoreFromMatrix(normalizedMatrix, u);
+  // 6. Muestreo del marcador atómico desde la misma matriz 16x16 normalizada
+  const score = sampleScoreFromPhase55Matrix(matrix, u);
 
-  // 8. Derivar 1X2 del marcador muestreado
+  // 7. Derivar 1X2 del marcador muestreado
   let outcome1X2: 'HOME' | 'DRAW' | 'AWAY' = 'DRAW';
   if (score.home > score.away) outcome1X2 = 'HOME';
   else if (score.home < score.away) outcome1X2 = 'AWAY';
 
-  // 9. Construir snapshot canónico exhaustivo
+  // 8. Construir snapshot canónico exhaustivo
   const snapshot: CanonicalMatchSnapshot = {
     competitionId: input.competitionId,
     seasonId: input.seasonId,
@@ -408,13 +377,14 @@ export function simulateCanonicalMatch(input: CanonicalMatchInput): CanonicalMat
       lineupHash: computeCanonicalLineupHash(awaySorted),
       xiOvr: awayOvr
     },
-    deltaOvr,
-    D,
-    expectedGD,
-    expectedTotal,
-    lambdaHome,
-    lambdaAway,
-    truncationLoss,
+    isNeutral,
+    deltaOvr: matrix.parameters.deltaOvr,
+    D: matrix.parameters.dStrength,
+    expectedGD: matrix.parameters.gd,
+    expectedTotal: matrix.parameters.t,
+    lambdaHome: matrix.parameters.lambdaH,
+    lambdaAway: matrix.parameters.lambdaA,
+    truncationLoss: matrix.parameters.truncationLoss,
     score,
     outcome1X2
   };
