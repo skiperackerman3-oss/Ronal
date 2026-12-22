@@ -45,11 +45,11 @@ export function createPRNG(seed: number): () => number {
 
 export const PHASE55_CONSTANTS = {
   K: 10,
-  HOME_ELO: 35,
-  GD_MAX: 4.8,
-  D_SCALE: 350,
-  T0: 2.40,
-  T_BUMP: 2.80,
+  HOME_ELO: 32,
+  GD_MAX: 3.8,
+  D_SCALE: 310,
+  T0: 2.50,
+  T_BUMP: 1.40,
   T_SCALE: 325,
   RHO: -0.10,
   MIN_LAMBDA: 0.05
@@ -130,10 +130,10 @@ export function generatePhase55Matrix(
   // 3. D_match = D_strength + HOME_ELO
   const dMatch = dStrength + HOME_ELO;
 
-  // 4. GD = 4.8 * tanh(D_match / 350)
+  // 4. GD = 3.8 * tanh(D_match / 310)
   const gd = GD_MAX * Math.tanh(dMatch / D_SCALE);
 
-  // 5. T = 2.40 + 2.80 * (1 - exp(-abs(D_strength) / 325))
+  // 5. T = 2.50 + 1.40 * (1 - exp(-abs(D_strength) / 325))
   const t = T0 + T_BUMP * (1 - Math.exp(-Math.abs(dStrength) / T_SCALE));
 
   // 6. λH_raw / λA_raw
@@ -190,7 +190,7 @@ export function generatePhase55Matrix(
   }
 
   // 10. Truncation loss before normalization
-  const truncationLoss = 1 - sumPoisson;
+  const truncationLoss = Math.max(0, 1 - sumPoisson);
 
   // 11. Normalization & 1X2 derivation
   let pH = 0;
@@ -247,6 +247,27 @@ export function calculateMatchProbabilities(
  * Samples directly from the 256-cell (16x16) bivariate distribution.
  * Derives 1X2 outcome from the generated score.
  */
+/**
+ * Samples a (home, away) score directly from a 16x16 MatchScoreMatrix
+ * using a uniform draw u in [0, 1). Shared by both matchEngine and canonicalMatchEngine
+ * to guarantee bit-for-bit deterministic parity.
+ */
+export function sampleScoreFromPhase55Matrix(
+  matrix: MatchScoreMatrix,
+  u: number
+): { home: number; away: number } {
+  let cumulative = 0;
+  for (let h = 0; h <= 15; h++) {
+    for (let a = 0; a <= 15; a++) {
+      cumulative += matrix.cells[h][a].probNormalized;
+      if (u < cumulative) {
+        return { home: h, away: a };
+      }
+    }
+  }
+  return { home: 15, away: 15 };
+}
+
 export function determineMatchOutcome(
   ovrHome: number,
   ovrAway: number,
@@ -259,28 +280,9 @@ export function determineMatchOutcome(
   const rng = rand || Math.random;
 
   const r = rng();
-  let cumulative = 0;
-  let selectedHomeScore = 0;
-  let selectedAwayScore = 0;
-  let found = false;
-
-  for (let h = 0; h <= 15; h++) {
-    for (let a = 0; a <= 15; a++) {
-      cumulative += matrix.cells[h][a].probNormalized;
-      if (!found && r <= cumulative) {
-        selectedHomeScore = h;
-        selectedAwayScore = a;
-        found = true;
-        break;
-      }
-    }
-    if (found) break;
-  }
-
-  if (!found) {
-    selectedHomeScore = matrix.cells[15][15].homeGoals;
-    selectedAwayScore = matrix.cells[15][15].awayGoals;
-  }
+  const sampled = sampleScoreFromPhase55Matrix(matrix, r);
+  const selectedHomeScore = sampled.home;
+  const selectedAwayScore = sampled.away;
 
   let outcome: 'HOME' | 'DRAW' | 'AWAY';
   if (selectedHomeScore > selectedAwayScore) {

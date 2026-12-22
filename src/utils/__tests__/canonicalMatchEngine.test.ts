@@ -8,6 +8,7 @@ import {
   createMulberry32,
   hashStringDjb2,
   CANONICAL_PARAMETERS,
+  ENGINE_VERSION,
   CanonicalPlayerInput,
   CanonicalMatchInput
 } from '../canonicalMatchEngine';
@@ -72,45 +73,45 @@ console.log(`${BLUE}====================================================${RESET}
 // -------------------------------------------------------------
 console.log(`${YELLOW}1. Fórmulas Oficiales y Parámetros Inmutables${RESET}`);
 
-// Caso 1: ΔOVR = 0 (Ambos equipos con 65 OVR)
+// Caso 1: ΔOVR = 0 (Ambos equipos con 65 OVR) — Propuesta 1A
 {
   const deltaOvr = 0;
-  const D = 5 * deltaOvr;
+  const D = CANONICAL_PARAMETERS.kappa * deltaOvr;
   const GD = CANONICAL_PARAMETERS.GD_MAX * Math.tanh((D + CANONICAL_PARAMETERS.H) / CANONICAL_PARAMETERS.D_SCALE);
   const T = CANONICAL_PARAMETERS.T0 + CANONICAL_PARAMETERS.T_BUMP * (1 - Math.exp(-Math.abs(D) / CANONICAL_PARAMETERS.T_SCALE));
   const lambdaHome = Math.max((T + GD) / 2, CANONICAL_PARAMETERS.MIN_LAMBDA);
   const lambdaAway = Math.max((T - GD) / 2, CANONICAL_PARAMETERS.MIN_LAMBDA);
 
   assertCloseTo(D, 0, 1e-9, 'D = 0 cuando ΔOVR = 0');
-  // GD = 3.7 * tanh(55 / 700) = 3.7 * tanh(0.07857142857) = 0.2901168
-  assertCloseTo(GD, 0.2901168, 1e-4, 'GD con ventaja local (+55) es aprox 0.2901');
-  // T = 2.70 + 1.70 * (1 - exp(0)) = 2.70
-  assertCloseTo(T, 2.70, 1e-9, 'T0 = 2.70 cuando D = 0');
-  // lambdaHome = (2.70 + 0.2901168) / 2 = 1.495058
-  assertCloseTo(lambdaHome, 1.495058, 1e-4, 'lambdaHome para ΔOVR = 0 es aprox 1.495');
-  // lambdaAway = (2.70 - 0.2901168) / 2 = 1.204942
-  assertCloseTo(lambdaAway, 1.204942, 1e-4, 'lambdaAway para ΔOVR = 0 es aprox 1.205');
+  // GD = 3.8 * tanh(32 / 310) = 0.390868
+  assertCloseTo(GD, 3.8 * Math.tanh(32 / 310), 1e-6, 'GD con ventaja local (+32) coincide con Propuesta 1A');
+  // T = 2.50 + 1.40 * (1 - exp(0)) = 2.50
+  assertCloseTo(T, 2.50, 1e-9, 'T0 = 2.50 cuando D = 0');
+  // lambdaHome = (2.50 + 0.390868) / 2 = 1.445434
+  assertCloseTo(lambdaHome, (2.50 + 3.8 * Math.tanh(32 / 310)) / 2, 1e-6, 'lambdaHome para ΔOVR = 0 coincide con Propuesta 1A');
+  // lambdaAway = (2.50 - 0.390868) / 2 = 1.054566
+  assertCloseTo(lambdaAway, (2.50 - 3.8 * Math.tanh(32 / 310)) / 2, 1e-6, 'lambdaAway para ΔOVR = 0 coincide con Propuesta 1A');
 }
 
-// Caso 2: ΔOVR = +10
+// Caso 2: ΔOVR = +10 — Propuesta 1A (K = 10 -> D = 100)
 {
   const deltaOvr = 10;
-  const D = 5 * deltaOvr; // 50
+  const D = CANONICAL_PARAMETERS.kappa * deltaOvr; // 100
   const GD = CANONICAL_PARAMETERS.GD_MAX * Math.tanh((D + CANONICAL_PARAMETERS.H) / CANONICAL_PARAMETERS.D_SCALE);
   const T = CANONICAL_PARAMETERS.T0 + CANONICAL_PARAMETERS.T_BUMP * (1 - Math.exp(-Math.abs(D) / CANONICAL_PARAMETERS.T_SCALE));
   const lambdaHome = Math.max((T + GD) / 2, CANONICAL_PARAMETERS.MIN_LAMBDA);
   const lambdaAway = Math.max((T - GD) / 2, CANONICAL_PARAMETERS.MIN_LAMBDA);
 
-  assertCloseTo(D, 50, 1e-9, 'D = 50 cuando ΔOVR = 10');
-  // GD = 3.7 * tanh(105 / 700) = 3.7 * tanh(0.15) = 3.7 * 0.148885 = 0.55087
-  assertCloseTo(GD, 0.55087, 1e-4, 'GD para ΔOVR = +10 es aprox 0.5509');
+  assertCloseTo(D, 100, 1e-9, 'D = 100 cuando ΔOVR = 10 (K=10)');
+  // GD = 3.8 * tanh(132 / 310)
+  assertCloseTo(GD, 3.8 * Math.tanh(132 / 310), 1e-6, 'GD para ΔOVR = +10 coincide con Propuesta 1A');
   assert(lambdaHome > lambdaAway, 'lambdaHome > lambdaAway con ventaja local y OVR superior');
 }
 
 // Caso 3: Cota mínima de lambdas (MIN_LAMBDA = 0.05) ante diferencia abismal
 {
   const deltaOvr = -80; // Local muy inferior
-  const D = 5 * deltaOvr; // -400
+  const D = CANONICAL_PARAMETERS.kappa * deltaOvr; // -800
   const GD = CANONICAL_PARAMETERS.GD_MAX * Math.tanh((D + CANONICAL_PARAMETERS.H) / CANONICAL_PARAMETERS.D_SCALE);
   const T = CANONICAL_PARAMETERS.T0 + CANONICAL_PARAMETERS.T_BUMP * (1 - Math.exp(-Math.abs(D) / CANONICAL_PARAMETERS.T_SCALE));
   const lambdaHome = Math.max((T + GD) / 2, CANONICAL_PARAMETERS.MIN_LAMBDA);
@@ -284,9 +285,9 @@ console.log(`\n${YELLOW}6. Muestreo de Marcador y Derivación de Resultado 1X2${
       assert(s.outcome1X2 === 'DRAW', 'outcome1X2 es DRAW cuando home == away');
     }
 
-    assert(s.parameters.kappaStatus === 'DESIGN_ANCHORED', 'kappaStatus es DESIGN_ANCHORED');
-    assert(s.parameters.rho === 0, 'rho = 0 (sin Dixon-Coles)');
-    assert(s.engineVersion === 'CANONICAL_POISSON_16X16_V1', 'engineVersion registrada');
+    assert(s.parameters.kappaStatus === 'UNIFIED_PROPUESTA_1A', 'kappaStatus es UNIFIED_PROPUESTA_1A');
+    assert(s.parameters.rho === -0.10, 'rho = -0.10 (Dixon-Coles Propuesta 1A)');
+    assert(s.engineVersion === ENGINE_VERSION, 'engineVersion unificada registrada');
   }
 }
 
